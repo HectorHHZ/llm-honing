@@ -208,6 +208,40 @@ def test_stripping_a_field_turns_exactly_the_decisions_that_read_it(
     assert result.decisions_per_second is not None and result.decisions_per_second > 0
 
 
+class _Drifting(ForecastModel):
+    """The recorded model, nudged ``drift`` toward each question's first option: a server that drifts a little."""
+
+    def __init__(self, drift: float) -> None:
+        super().__init__(0.7, RECORDED)
+        self.drift = drift
+
+    def predict(self, parts: Mapping[str, object], questions: Mapping[str, object]) -> Mapping[str, object]:
+        reply: Any = super().predict(parts, questions)
+        for answer in reply["answers"].values():
+            probabilities = answer["probabilities"]
+            options = list(probabilities)
+            first, last = options[0], options[-1]
+            if probabilities[last] >= self.drift:
+                probabilities[first] += self.drift
+                probabilities[last] -= self.drift
+        return reply
+
+
+@pytest.mark.integration
+def test_a_variant_that_changes_nothing_moves_nothing_on_a_server_that_drifts_inside_the_tolerance(
+    traces: list[DecisionTrace],
+) -> None:
+    for server in _serve(_Drifting(0.004)):
+        result = probe(traces, TextVariant("x", (TextEdit("no request holds this"),)), server=DecideClient(server.url))
+
+    assert result.identity is not None and result.identity.ok and result.identity.max_difference > 0.003
+    summary = result.summary()
+    assert (summary["changed_decisions"], summary["toward_target"], summary["away_from_target"]) == (0, 0, 0)
+    # The logged probabilities stay on the rows, and the drift shows between them and the identity answers.
+    assert any(row.logged != row.before for row in result.rows)
+    assert result.to_json()["before"] == "identity"
+
+
 @pytest.mark.integration
 def test_a_weights_variant_asks_the_logged_requests_of_other_weights(
     weapon: list[DecisionTrace], recorded: DecisionServer, weaker: DecisionServer

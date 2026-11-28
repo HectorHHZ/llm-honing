@@ -449,8 +449,9 @@ and questions exactly as logged, changes one thing and asks again: the text
 (`TextVariant`, such as a field removed), the rendering from the raw state under other
 settings (`SettingsVariant`, through a source's `ContextRenderer`), or the weights that
 answer (`WeightsVariant`). It reports, per decision and question, the probability of a
-target option as logged and under the variant, and whether the most probable option
-changed. Before it measures, it checks two things and refuses the probe when either fails.
+target option before and under the variant, and whether the most probable option
+changed. "Before" is the identity probe's answer, so the server's drift inside the
+tolerance is not counted as a move; the logged probability stays on the row. Before it measures, it checks two things and refuses the probe when either fails.
 The server answering for the traces' weights must report their checksum (`weightsSha256` in
 its health metadata, against `DecisionTrace.policy_checksum` or one the caller names). And
 the identity probe, the logged requests asked again unchanged, must reproduce the logged

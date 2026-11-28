@@ -344,7 +344,11 @@ class IdentityReport:
 
 @dataclass(frozen=True)
 class ProbeRow:
-    """One question of one decision: the target option's probability as logged and under the variant."""
+    """One question of one decision: the target option's probability before and under the variant.
+
+    ``before`` is the identity probe's answer when it ran, so drift of the server inside the identity tolerance
+    is not counted as a move. Without it, ``before`` is the logged answer. ``logged`` is the logged probability.
+    """
 
     episode_id: str
     step: int
@@ -356,6 +360,7 @@ class ProbeRow:
     top_after: str
     max_difference: float
     changed: bool
+    logged: float | None = None
 
     @property
     def shift(self) -> float:
@@ -381,6 +386,7 @@ class ProbeRow:
             "flipped": self.flipped,
             "max_difference": self.max_difference,
             "changed": self.changed,
+            "logged": self.logged,
         }
 
 
@@ -424,6 +430,7 @@ class ProbeResult:
             "seconds": self.seconds,
             "decisions_per_second": self.decisions_per_second,
             "summary": self.summary(),
+            "before": "logged" if self.identity is None else "identity",
             "identity": None if self.identity is None else self.identity.to_json(),
         }
 
@@ -561,17 +568,20 @@ def probe(
         answers = client.answer(requests)
         seconds = time.perf_counter() - start
 
+    # The variant is measured against the server's own answer to the logged request when the identity probe ran,
+    # so the server's drift inside the tolerance does not count as a move.
+    baselines = identity_answers if identity_answers is not None else [logged_answer(trace) for trace in traces]
     rows = []
     changed = 0
-    for trace, request, original, answer in zip(traces, requests, logged, answers, strict=True):
+    for trace, request, original, answer, baseline in zip(traces, requests, logged, answers, baselines, strict=True):
         differs = kind == "weights" or request != original
         changed += differs
-        for key, before in logged_answer(trace).items():
-            option = _target(target, trace, key, before)
+        for key, recorded in logged_answer(trace).items():
+            option = _target(target, trace, key, recorded)
             if option is None:
                 continue
-            require(option in before, f"{trace.episode_id} decision {trace.step} {key} has no option {option!r}")
-            after = answer[key]
+            require(option in recorded, f"{trace.episode_id} decision {trace.step} {key} has no option {option!r}")
+            before, after = baseline[key], answer[key]
             rows.append(
                 ProbeRow(
                     episode_id=trace.episode_id,
@@ -584,6 +594,7 @@ def probe(
                     top_after=_top(after),
                     max_difference=max(abs(after[o] - before[o]) for o in before),
                     changed=differs,
+                    logged=recorded[option],
                 )
             )
     return ProbeResult(variant.name, kind, expected, len(traces), changed, seconds, tuple(rows), identity)
