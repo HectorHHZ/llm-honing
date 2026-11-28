@@ -11,12 +11,12 @@ War development dependency; the NanoJev source/model revisions are in
 ## Verify the recorded code and configuration
 
 The 40 existing games were recorded with commit
-`31912a1a3378f49e542577fa383d42891a6f2dc3`, which is currently reachable
-from the separate draft experiment branch. Fetch it, then check the nine exact
-source hashes and clean release configuration:
+`31912a1a3378f49e542577fa383d42891a6f2dc3`, kept at the tag
+`tank-war-exp0-v0-recorded`. Fetch it, then check the nine exact source hashes
+and clean release configuration:
 
 ```bash
-git fetch origin codex/issue183-exp0
+git fetch origin tag tank-war-exp0-v0-recorded
 python3 integrations/tank-war/scripts/check-v0-pins.py --repo .
 ```
 

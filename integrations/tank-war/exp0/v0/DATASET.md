@@ -12,7 +12,9 @@ The package contains 10 complete losses each with a verified harness, weights,
 or controller change, plus 10 unmodified losses. There are 40 episodes, 19
 seed/reset groups, 2,151 agent decisions, and 4,302 question records. Both
 seats of a seed share its group. All selected games lost, including the
-controls; the control set cannot measure behavior on wins. The selected games'
+controls. That was a selection choice, not a limit of the data: 126 of the 160
+no-injection games were losses and the others were not sampled, so this control
+set cannot measure behavior on wins. The selected games'
 original recording files total 205,047,747 bytes; the 30 paired-clean files
 total another 135,140,915 bytes. The native per-question input-token audits sum
 to 5,860,780 for selected games and 4,053,696 for clean pairs. These are audit
@@ -42,15 +44,19 @@ hash, and any package revision note. Human disagreements were not collected;
 v0 does not require human decision-window review.
 
 The original weight run directories and sample manifest name the two edited
-checkpoint strengths in reverse: all ten `reverse_strength_3p0-v1` runs record
-the frozen 4.0 checkpoint digest, and all ten `reverse_strength_4p0-v1` runs
-record the frozen 3.0 digest. The package preserves the original names and
+checkpoint strengths in reverse: the five `reverse_strength_3p0-v1` runs record
+the frozen 4.0 checkpoint digest, and the five `reverse_strength_4p0-v1` runs
+record the frozen 3.0 digest. The committed v4 summaries key by these source
+names. `check-v0-faults.mjs --weights-root` (`edited_checkpoints_verified: 2`)
+makes freeze.json, not the run names, the authority. The package preserves the original names and
 adds `verified_checkpoint_variant` from the recorded weight SHA-256, with
 `source_instance_name_mismatch=true`. The `weights` component label remains
 supported, but any analysis by edit strength must use the verified digest.
 The harness strategy also participates in plan revalidation after model choice;
 these cases have direct changed-input and changed-choice evidence, and the
-functional boundary remains a stated limitation.
+functional boundary remains a stated limitation. The fault edits
+`tank/controller.json`, so it changes both recorded identities: the harness
+(`c5ae1360…`) and the controller (`8707ec60…` to `b4efec6b…`).
 
 `attempts.jsonl` preserves all 1,330 attempted fault records with opaque run
 IDs and source hashes: 1,186 labeled, 101 excluded for a build/screened-variant
@@ -73,7 +79,13 @@ clean checkpoint, harness, controller, and game revision.
 calls: every call used the frozen anonymous input hash, expected probe/null
 hash, frozen prompt/schema, one per-case Bubblewrap work mount, and no tool
 call. This checks the historical diagnostic boundary only. It does not count
-as the real API read/probe run required by #183 item 7.
+as the real API read/probe run required by #183 item 7. It checks mounts and
+hashes, not content: the harness inputs most likely open every decision with the
+fault's strategy id (see the [v4 README](../results/v4-multifamily-20261117/README.md#data-and-validity)).
+`stage()` and `verify()` now refuse any input or probe that names a fault instance,
+builder kind or family from freeze.json, with `_` and `-` read as equal, so the
+existing harness inputs must be re-rendered with a neutral strategy id (a new
+input freeze) before the real API run.
 
 Staging now compares the exact probe bytes copied into the package with every
 historical diagnosis arm's frozen probe hash before accepting those 320 calls.

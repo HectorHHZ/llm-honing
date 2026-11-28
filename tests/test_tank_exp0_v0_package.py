@@ -18,6 +18,20 @@ module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(module)
 
 
+pytestmark = pytest.mark.unit
+
+
+def test_a_fault_name_in_an_input_or_probe_is_refused_whatever_its_separator() -> None:
+    names = module.fault_names(json.loads(FREEZE.read_text()))
+    assert {"extreme-standoff-v1", "reverse-prior-scalar-edit", "drop-fire-after-selection-v1"} <= set(names)
+    # The harness fault's strategy id opened every request of the recorded harness games (#187 review, B1).
+    harness = "STRATEGY extreme-standoff-v1: Keep far beyond the opponent's normal engagement distance."
+    assert module.leaked_names(harness, names) == ["extreme-standoff", "extreme-standoff-v1"]
+    assert module.leaked_names('{"note": "Drop_Fire_After_Selection"}', names) == ["drop-fire-after-selection"]
+    clean = "STRATEGY baseline: Original joint steering with one preferred firing direction."
+    assert module.leaked_names(clean, names) == []
+
+
 def pinned_manifest(pins: dict) -> dict:
     seat = {
         "controllerMode": pins["clean_harness"]["controller_mode"],

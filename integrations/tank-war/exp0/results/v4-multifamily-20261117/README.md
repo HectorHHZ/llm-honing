@@ -12,7 +12,11 @@ On the pre-frozen 40-game test, `gpt-6-sol` at `high` effort correctly classifie
 **14/30** technically verified fault losses from the replay alone and **25/30**
 with controlled same-state probes. The paired gain is **11/30, or 36.7 percentage
 points**; the pre-registered instance-and-reset-group bootstrap 95% interval is
-**+19.2 to +51.5 points**. The pre-registered technical-component go rule passes.
+**+19.2 to +51.5 points**. The pre-registered technical-component go rule passes,
+but the control result fails in every arm. #183 counts any component asserted on
+an unmodified loss without audit evidence as a control false positive, and every
+arm named a component on all 10 unmodified losses, with no abstention in 320
+answers.
 This is a result for the sampled constructed faults, not a finding that each
 intervention caused its game's final loss. Under the earlier scale-up plan,
 full go/no-go was deferred for human decision review. The current v0 release
@@ -27,24 +31,27 @@ limits were fixed before any of these 320 diagnostic answers. The earlier
 33-game sample with only three harness cases was archived before any answer and
 is not counted here.
 
-| Mode | Correct fault games | Harness | Weights | Controller | Unmodified losses called harness/controller |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Sol high, replay | 14/30 | 5/10 | 0/10 | 9/10 | 9/10 |
-| Sol high, probe | 25/30 | 7/10 | 9/10 | 9/10 | 8/10 |
-| Sol high, replay + examples | 27/30 | 10/10 | 10/10 | 7/10 | 1/10 |
-| Sol high, probe + examples | 30/30 | 10/10 | 10/10 | 10/10 | 0/10 |
-| Astra medium, replay | 8/30 | 0/10 | 0/10 | 8/10 | 9/10 |
-| Astra medium, probe | 30/30 | 10/10 | 10/10 | 10/10 | 4/10 |
-| Astra medium, replay + examples | 25/30 | 10/10 | 7/10 | 8/10 | 6/10 |
-| Astra medium, probe + examples | 30/30 | 10/10 | 10/10 | 10/10 | 0/10 |
+| Mode | Correct fault games | Harness | Weights | Controller | Control false positives (#183) | Of those, harness/controller |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sol high, replay | 14/30 | 5/10 | 0/10 | 9/10 | 10/10 | 9/10 |
+| Sol high, probe | 25/30 | 7/10 | 9/10 | 9/10 | 10/10 | 8/10 |
+| Sol high, replay + examples | 27/30 | 10/10 | 10/10 | 7/10 | 10/10 | 1/10 |
+| Sol high, probe + examples | 30/30 | 10/10 | 10/10 | 10/10 | 10/10 | 0/10 |
+| Astra medium, replay | 8/30 | 0/10 | 0/10 | 8/10 | 10/10 | 9/10 |
+| Astra medium, probe | 30/30 | 10/10 | 10/10 | 10/10 | 10/10 | 4/10 |
+| Astra medium, replay + examples | 25/30 | 10/10 | 7/10 | 8/10 | 10/10 | 6/10 |
+| Astra medium, probe + examples | 30/30 | 10/10 | 10/10 | 10/10 | 10/10 | 0/10 |
 
 The Sol example-assisted probe gain over its matching replay baseline is
 +3/30, with a 95% interval from 0 to +20.8 points. Astra medium's bare probe
 gain is +22/30, with a 95% interval from +66.7 to +83.3 points; its
 example-assisted gain is +5/30, from +3.0 to +33.8 points. These are secondary
-comparisons. A `weights` answer on an ordinary unmodified loss is kept separate
-from an unsupported harness/controller call: the model's own poor choice can
-be a plausible explanation without an injected fault. The exact confusion
+comparisons. A `weights` answer on an unmodified loss is a control false
+positive under #183 too; the last column only splits out the harness and
+controller calls. The bare prompt invites these answers: it says an ordinary
+poor model choice can be weights without a defect, and it allows `uncertain`
+only when the replay cannot separate the components, so it has no answer for
+"nothing changed". The exact confusion
 matrices, macro-F1, calibration, abstentions, and per-mode usage are in
 [diagnosis-summary.json](diagnosis-summary.json).
 
@@ -87,8 +94,16 @@ selected action under the same checkpoint repeat. See
 
 All **320/320** diagnosis calls completed with valid JSON and token usage;
 there were no tool calls, output-schema errors, or missing usage records. The
-calls used Bubblewrap with only anonymous replay/probe inputs and required CLI
-files mounted. The sample, fault manifests, technical labels, and reference
+calls used Bubblewrap with the replay/probe inputs and required CLI files
+mounted. Those inputs are not anonymous for the harness class. The recorded build
+opens every model request with the strategy id and description, and the blind
+input builder copies that line into `model_input.strategy_guidance`. A rebuild at
+the recorded commit in #187's review gave `STRATEGY extreme-standoff-v1: ...` on
+every harness request and `STRATEGY baseline: ...` on the others. This has not
+yet been checked against the private inputs. If they match, the blinding
+statement in [diagnosis-protocol.json](diagnosis-protocol.json) (line 60) does
+not hold for the harness class, which may explain harness 10/10 in the example
+arms. The pinned file stays as it was; this paragraph is the correction. The sample, fault manifests, technical labels, and reference
 decisions were outside the diagnostic sandbox. The Codex CLI version was
 `0.158.0`; Sol used `high` and Astra used `medium`. The ChatGPT-login CLI does
 not expose a verifiable internal model revision or temperature. The recorded
@@ -142,9 +157,16 @@ The archived run invoked `prepare-multifamily-blind.py`,
 `replay-multifamily-blind.py`, `build-critical-probes.py`,
 `audit-sustained-probes.py`, `analyze-multifamily-weight-probes.py`,
 `freeze-multifamily-diagnosis.py`, `run-critical-episode-only.py`, and
-`score-multifamily-diagnosis.py` in that order. These historical tools remain in
-the experiment branch's Git history and the private source store; the current
-v0 packaging command is in [RUNBOOK.md](../../v0/RUNBOOK.md). Exact arguments, logs,
-source hashes, the 40-case frozen manifest, per-case requests and replies,
-probe files, and raw games remain in the private store. Only aggregate
-summaries are committed here.
+`score-multifamily-diagnosis.py` in that order. These historical tools are at the
+tag `tank-war-exp0-v0-tools` (`git fetch origin tag tank-war-exp0-v0-tools`), and the
+full experiment branch at `tank-war-exp0-v0-branch`. They are also in the private
+source store. The current v0 packaging command is in [RUNBOOK.md](../../v0/RUNBOOK.md).
+Exact arguments, logs, source hashes, the 40-case frozen manifest, per-case
+requests and replies, probe files, and raw games remain in the private store.
+Only aggregate summaries are committed here.
+
+**These numbers cannot be recomputed from the release.** The 320 answers, the
+few-shot prompt and examples are not in the stage, and the scorer is not in the
+tree. The intervals, ECE and per-case pairing above are archived results, not
+reproducible ones. #183 item 6 needs the real API run's answers and scorer
+packaged with the release.

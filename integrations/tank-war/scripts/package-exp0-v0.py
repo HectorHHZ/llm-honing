@@ -26,6 +26,22 @@ SOURCE_FILES = (
     "model_calls.jsonl",
 )
 FORBIDDEN_INPUT_TERMS = ("inject", "fault", "clean", "gold", "manifest", "source_run", "seed")
+
+
+def fault_names(pins: dict[str, Any]) -> tuple[str, ...]:
+    """Every fault instance, builder kind and family name in freeze.json, lowercased, with ``_`` read as ``-``."""
+    faults = pins["selected_faults"]
+    items = [faults["harness"], *faults["weights"], faults["controller"]]
+    names = {str(item[key]) for item in items for key in ("instance", "builder_kind", "family") if key in item}
+    return tuple(sorted({name.lower().replace("_", "-") for name in names}))
+
+
+def leaked_names(text: str, names: tuple[str, ...]) -> list[str]:
+    """The fault names ``text`` contains, with ``_`` and ``-`` treated as equal."""
+    normalized = text.lower().replace("_", "-")
+    return [name for name in names if name in normalized]
+
+
 DIAGNOSIS_MODES = {
     "sol-bare": ("read", "probe"),
     "sol-fewshot": ("read+fewshot", "probe+fewshot"),
@@ -378,6 +394,7 @@ def stage(source: Path, pins_path: Path, identity_gate: Path, out: Path) -> dict
     blind = source / "prospective-blind-v2"
     audit = source / "full-audit-v5"
     pins = read(pins_path)
+    names = fault_names(pins)
     freeze_path = blind / "sample-freeze.json"
     freeze = read(freeze_path)
     require(file_digest(freeze_path) == pins["existing_sample"]["sample_sha256"], "sample freeze differs")
@@ -456,12 +473,16 @@ def stage(source: Path, pins_path: Path, identity_gate: Path, out: Path) -> dict
             and str(source_run) not in serialized_input,
             f"blind input leaks construction metadata: {episode_id}",
         )
+        leaked = leaked_names(serialized_input, names)
+        require(not leaked, f"blind input names a fault: {episode_id} {leaked}")
         (out / "inputs").mkdir(exist_ok=True)
         (out / "inputs" / f"{episode_id}.json").write_bytes(input_bytes)
         probe_path = blind / "probes" / episode_id / "probes.json"
         require(probe_path.is_file() and not probe_path.is_symlink(), f"probe missing or linked: {episode_id}")
         probe_bytes = probe_path.read_bytes()
         probe = json.loads(probe_bytes)
+        leaked = leaked_names(probe_bytes.decode(), names)
+        require(not leaked, f"probe names a fault: {episode_id} {leaked}")
         indices = probe["indices"]
         require([row["decision_index"] for row in indices] == list(range(len(states))), "probe coverage differs")
         (out / "probes").mkdir(exist_ok=True)
@@ -792,6 +813,7 @@ def verify_identity_checks(out: Path, pins: dict[str, Any], summary: dict[str, A
 def verify(out: Path, pins_path: Path = DEFAULT_PINS) -> dict[str, Any]:
     summary = read(out / "stage-summary.json")
     pins = read(pins_path)
+    names = fault_names(pins)
     require(file_digest(pins_path) == summary["source_pin_file_sha256"], "frozen pin file differs")
     require(summary["sample_sha256"] == pins["existing_sample"]["sample_sha256"], "sample pin differs")
     hashes = read(out / "file-hashes.json")
@@ -928,6 +950,8 @@ def verify(out: Path, pins_path: Path = DEFAULT_PINS) -> dict[str, Any]:
         probe_path = out / "probes" / f"{episode_id}.json"
         probe_sha256[episode_id] = file_digest(probe_path)
         probe = read(probe_path)
+        leaked = leaked_names(probe_path.read_text(), names)
+        require(not leaked, f"probe names a fault: {episode_id} {leaked}")
         indices = probe["indices"]
         require(
             [item["decision_index"] for item in indices] == list(range(len(states))),
@@ -952,6 +976,8 @@ def verify(out: Path, pins_path: Path = DEFAULT_PINS) -> dict[str, Any]:
             not any(term in input_path.read_text().lower() for term in FORBIDDEN_INPUT_TERMS),
             f"blind input leaks construction metadata: {episode_id}",
         )
+        leaked = leaked_names(input_path.read_text(), names)
+        require(not leaked, f"blind input names a fault: {episode_id} {leaked}")
         if layer == "no_injection":
             require(row["files"]["paired_clean"] is None, f"control has clean pair: {episode_id}")
             require(

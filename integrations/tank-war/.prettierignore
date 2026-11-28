@@ -1,2 +1,3 @@
 # Preserve the exact bytes and recorded hashes of versioned experiment artifacts.
 exp0/results/
+exp0/v0/freeze.json
