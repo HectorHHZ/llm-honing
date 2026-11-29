@@ -28,6 +28,8 @@ from honing.core import (
     ProposeResult,
     ReleaseError,
     SelectionDecision,
+    SkipKind,
+    StepRecord,
     Task,
     run_graded,
 )
@@ -47,6 +49,8 @@ class MinibatchMethod:
     """Scores the current harness on one task before deciding, the way GEPA checks a minibatch."""
 
     propose_anything: bool = True
+    skip: SkipKind | None = None
+    skip_detail: str = ""
     name: str = "minibatch"
     state_schema_version: int = 1
     requires: MethodRequirements = field(default_factory=lambda: MethodRequirements(file_kinds=frozenset()))
@@ -62,7 +66,9 @@ class MinibatchMethod:
         scores = [*list(context.state["scores"]), record.score]  # type: ignore[call-overload]
         state = {**context.state, "scores": scores}
         if not self.propose_anything:
-            return ProposeResult(proposal=None, state=state, episodes_spent=1)
+            return ProposeResult(
+                proposal=None, state=state, episodes_spent=1, skip=self.skip, skip_detail=self.skip_detail
+            )
         spec = context.current.with_file(INSTRUCTIONS_PATH, HarnessFile("instructions", "Verify the result.\n"))
         return ProposeResult(proposal=HarnessProposal(spec=spec), state=state, episodes_spent=1)
 
@@ -96,6 +102,42 @@ def test_a_skip_records_its_state_and_the_episodes_it_spent(tmp_path: Path) -> N
     assert skip["label"] == "pre_training"
     assert skip["parent_id"] == head.release_id
     assert skip["method_state"] == {"schema_version": 1, "scores": [0.5]}
+    # The method did not say why, so neither does the record.
+    assert skip["skip"] is None and outcome.skip is None
+    assert fixture.campaign.state().history[-1].skip is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("kind", ["nothing_found", "infrastructure", "exhausted"])
+def test_a_skip_s_kind_and_detail_reach_the_outcome_the_history_and_the_record(tmp_path: Path, kind: str) -> None:
+    method = MinibatchMethod(propose_anything=False, skip=kind, skip_detail="the reason")  # type: ignore[arg-type]
+    fixture = build_campaign(tmp_path, method=method)
+
+    (outcome,) = fixture.campaign.run(ScriptedScheduler([Move(kind="harness")]))
+
+    assert (outcome.skip, outcome.skipped_reason) == (kind, "minibatch proposed nothing: the reason")
+    (step,) = fixture.campaign.state().history
+    assert (step.skip, step.reason) == (kind, "minibatch proposed nothing: the reason")
+    line = _records(fixture.campaign.chain.record_path)[-1]
+    assert (line["skip"], line["reason"]) == (kind, "minibatch proposed nothing: the reason")
+
+
+@pytest.mark.unit
+def test_a_skip_kind_belongs_only_to_an_attempt_that_proposed_nothing() -> None:
+    proposal = HarnessProposal(spec=HarnessSpec(agent="claude_code"))
+    with pytest.raises(ContractError, match="only to an attempt that proposed nothing"):
+        ProposeResult(proposal=proposal, state={}, skip="nothing_found")
+    with pytest.raises(ContractError, match="only to an attempt that proposed nothing"):
+        ProposeResult(proposal=proposal, state={}, skip_detail="why")
+    with pytest.raises(ContractError, match=r"ProposeResult\.skip"):
+        ProposeResult(proposal=None, state={}, skip="bored")  # type: ignore[arg-type]
+    move = Move(kind="harness")
+    with pytest.raises(ContractError, match="only a skipped step has a skip kind"):
+        StepRecord(
+            step=0, move=move, result="rejected", parent_id="r0", reason="", metrics_from="gate", skip="exhausted"
+        )
+    with pytest.raises(ContractError, match=r"StepRecord\.skip"):
+        StepRecord(step=0, move=move, result="skipped", parent_id="r0", reason="", skip="bored")  # type: ignore[arg-type]
 
 
 @pytest.mark.unit

@@ -10,7 +10,7 @@ from typing import Literal, get_args
 from honing.core.compression import CompressionBudget
 from honing.core.cost import MoveCost
 from honing.core.errors import require, require_choice
-from honing.core.harness import HarnessMoveConfig
+from honing.core.harness import HarnessMoveConfig, SkipKind
 from honing.core.numerics import QuantScheme
 from honing.core.release import HoneRelease
 from honing.core.training import RecoverySpec, TrainJobSpec
@@ -69,7 +69,10 @@ class StepRecord:
     ``"gate"`` for the campaign's gate, and ``"method"`` when a harness
     method's own selector rejected the candidate on the method's evaluator
     (``HarnessComponents.method_evaluator``), so the gate never ran. A
-    skipped move reached no gate, so it has neither.
+    skipped move reached no gate, so it has neither. ``skip`` is why a skipped
+    move proposed nothing, as its method said (:class:`~honing.core.SkipKind`);
+    ``None`` means the method did not say, which a reader treats as
+    ``"nothing_found"``. Only a skipped move has one.
 
     ``cost`` is what the move spent, the same :class:`~honing.core.MoveCost`
     its commit record line holds, whatever its result: a skipped move still
@@ -88,6 +91,7 @@ class StepRecord:
     gate_metrics: Mapping[str, float] = field(default_factory=dict)
     metrics_from: MetricsSource | None = None
     cost: MoveCost | None = None
+    skip: SkipKind | None = None
 
     def __post_init__(self) -> None:
         require(self.step >= 0, f"StepRecord.step must be >= 0, got {self.step}")
@@ -98,6 +102,9 @@ class StepRecord:
             "a step names a release exactly when it was published",
         )
         require(self.result != "skipped" or not self.gate_metrics, "a skipped step reached no gate")
+        require(self.skip is None or self.result == "skipped", "only a skipped step has a skip kind")
+        if self.skip is not None:
+            require_choice(self.skip, get_args(SkipKind), "StepRecord.skip")
         require(
             (self.metrics_from is None) == (self.result == "skipped"),
             "a step says whose run its gate metrics come from exactly when it was not skipped",

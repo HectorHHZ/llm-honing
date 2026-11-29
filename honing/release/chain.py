@@ -36,6 +36,7 @@ from honing.core import (
     MoveCost,
     ReleaseError,
     SelectionDecision,
+    SkipKind,
     UpdateCandidate,
     validate_method_state,
     validate_scheduler_state,
@@ -152,11 +153,14 @@ class ReleaseChain:
         episodes_spent: int,
         label: str | None = None,
         cost: MoveCost | None = None,
+        skip: SkipKind | None = None,
     ) -> None:
         """Record a harness attempt that proposed nothing. The head does not move.
 
         The attempt may still have run episodes and advanced the method, so its
         state and the episodes it spent are recorded the way a rejection's are.
+        ``skip`` is why, as the method said; the line's ``skip`` key is ``null``
+        when it did not, and a line written before the key existed has none.
         """
         if parent_id != self.head().release_id:
             raise ReleaseError(f"the attempt ran on {parent_id}, but the head is now {self.head().release_id}")
@@ -170,6 +174,7 @@ class ReleaseChain:
                 "method": method,
                 "label": label,
                 "reason": reason,
+                "skip": skip,
                 "episodes_spent": episodes_spent,
                 "method_state": dict(state),
                 **_cost_record(cost),
@@ -240,22 +245,32 @@ class ReleaseChain:
         return f"r{len(self._order):04d}"
 
 
+def read_record(record_path: Path) -> list[dict[str, object]]:
+    """Every complete line of a commit record, in order; empty when there is no record.
+
+    A line cut short by a crash is not complete, so it is left out.
+    """
+    if not record_path.is_file():
+        return []
+    text = record_path.read_text(encoding="utf-8")
+    return [json.loads(line) for line in text[: text.rfind("\n") + 1].splitlines() if line.strip()]
+
+
 def read_scheduler_state(record_path: Path) -> tuple[str, dict[str, object]] | None:
     """The scheduler name and state on the last complete line of a commit record, or ``None`` when it has none.
 
     A line cut short by a crash is not complete, so the line before it counts.
     ``None`` means the scheduler starts from its own beginning.
     """
-    if not record_path.is_file():
-        return None
-    text = record_path.read_text(encoding="utf-8")
-    lines = [line for line in text[: text.rfind("\n") + 1].splitlines() if line.strip()]
+    lines = read_record(record_path)
     if not lines:
         return None
-    record = json.loads(lines[-1])
+    record = lines[-1]
     if "scheduler_state" not in record:
         return None
     name, state = record.get("scheduler"), record["scheduler_state"]
     if not isinstance(name, str) or not isinstance(state, dict):
-        raise ContractError(f"{record_path} holds a scheduler state that is not a name and an object: {lines[-1]}")
+        raise ContractError(
+            f"{record_path} holds a scheduler state that is not a name and an object: {json.dumps(record)}"
+        )
     return name, state

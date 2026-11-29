@@ -85,6 +85,9 @@
             "context": "e2e"
           },
           {
+            "context": "e2e-baselines"
+          },
+          {
             "context": "openhands"
           },
           {

@@ -43,6 +43,7 @@ from honing.core import (
     RecoverySpec,
     RolloutProvider,
     SelectionDecision,
+    SkipKind,
     StepRecord,
     StepResult,
     Task,
@@ -59,7 +60,7 @@ from honing.core import (
     require,
     requirements_for,
 )
-from honing.release import Gate, ReleaseChain, gate_metrics
+from honing.release import Gate, ReleaseChain, gate_metrics, read_record
 
 
 @dataclass(frozen=True)
@@ -128,7 +129,8 @@ class StepOutcome:
     holds, computed once, so the history and the record cannot disagree.
     ``metrics_from`` says whose run they come from, as on
     :class:`~honing.core.StepRecord`. ``cost`` is what the move spent, whatever
-    its verdict; a campaign always sets it.
+    its verdict; a campaign always sets it. ``skip`` is why a skipped harness
+    move proposed nothing, as on :class:`~honing.core.StepRecord`.
     """
 
     move: Move
@@ -139,6 +141,11 @@ class StepOutcome:
     gate_metrics: Mapping[str, float] = field(default_factory=dict)
     metrics_from: MetricsSource | None = None
     cost: MoveCost | None = None
+    skip: SkipKind | None = None
+
+
+#: The cost taken for a move whose record line holds none: its GPU time and dollars unknown, everything else 0.
+_UNKNOWN_COST = MoveCost(gpu_seconds=None, serving_gpu_seconds=None, api_usd=None, usd=None)
 
 
 def _size_metrics(snapshot: ModelSnapshot) -> dict[str, float]:
@@ -178,6 +185,7 @@ def _step_record(step: int, parent_id: str, outcome: StepOutcome) -> StepRecord:
         metrics_from=outcome.metrics_from,
         # The cost its commit record line holds, so a scheduler can weigh a move's gain against what it spent.
         cost=outcome.cost,
+        skip=outcome.skip,
     )
 
 
@@ -327,6 +335,41 @@ class Campaign:
             "stopped": self._stopped,
             "reason": self._stop_reason,
         }
+
+    def restore_spend(self, record_path: Path) -> MoveCost:
+        """Set the spend to the sum of every move's cost in a commit record, and return it.
+
+        For a campaign resumed on the record of an earlier run, before it
+        advances a move, so its budget counts what that run spent. A move is a
+        publish line with a decision (release 0 has none), a reject line, or a
+        skip line. A move line with no cost counts as a move whose cost is
+        unknown, never 0: under a dollar budget, a move whose dollars are
+        unknown stops the campaign, as a live one does. Under a wall-clock
+        budget, a line with no cost stops it too, since its seconds are unknown.
+        A move that crashed before writing its line is not in the record, so it
+        is not charged.
+        """
+        if self._history:
+            raise ContractError("restore the spend before the campaign advances a move, not after")
+        spent, unknown = MoveCost(), []
+        for number, line in enumerate(read_record(record_path), start=1):
+            op = line.get("op")
+            if op not in ("publish", "reject", "skip") or (op == "publish" and line.get("decision") is None):
+                continue
+            recorded = line.get("cost")
+            if not isinstance(recorded, Mapping):
+                unknown.append(f"line {number} ({op}) has no cost")
+                spent = spent.plus(_UNKNOWN_COST)
+                continue
+            cost = MoveCost.from_record(recorded)
+            if self._budget is not None and self._budget.spent(cost) is None:
+                unknown.append(f"line {number} ({op}) has unknown {self._budget.unit}")
+            spent = spent.plus(cost)
+        self._spent = spent
+        if self._budget is not None and unknown:
+            self._stopped = "unknown_cost"
+            self._stop_reason = f"the record at {record_path} holds moves whose cost is unknown: " + "; ".join(unknown)
+        return spent
 
     def start(self, source: ModelSource, work_dir: Path, harness_seed: HarnessSpec) -> HoneRelease:
         """Check the planes fit together, materialize the initial model, and publish it as release 0."""
@@ -566,7 +609,7 @@ class Campaign:
             result = method.propose(context)
         proposal = result.proposal
         if proposal is None:
-            reason = f"{method.name} proposed nothing"
+            reason = f"{method.name} proposed nothing" + (f": {result.skip_detail}" if result.skip_detail else "")
             skipped = self._with_own_state(carried, method, result.state)
             cost = self._metering().close()
             # Recorded before the pending state moves, so a restart can see what the attempt spent.
@@ -578,10 +621,17 @@ class Campaign:
                 episodes_spent=result.episodes_spent,
                 label=config.label,
                 cost=cost,
+                skip=result.skip,
             )
             self._pending_method_state = skipped
             return StepOutcome(
-                move=move, decision=None, evaluation=None, release=None, skipped_reason=reason, cost=cost
+                move=move,
+                decision=None,
+                evaluation=None,
+                release=None,
+                skipped_reason=reason,
+                cost=cost,
+                skip=result.skip,
             )
         rules.spec_runnable(proposal.spec, runner.support)
         candidate = UpdateCandidate(

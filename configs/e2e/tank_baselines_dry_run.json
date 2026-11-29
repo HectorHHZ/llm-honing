@@ -1,0 +1,71 @@
+{
+  "description": "The baseline schedulers (#178) on tank duels with no GPU or model, under a dollar budget: real rounds (the Node match process against the planner opponent, Honing's DecisionServer) with a stand-in decision model. The scheduler chooses every move from five arms on two levers: harness (GEPA, reflecting through a scripted chat model, and Meta-Harness, whose scripted proposer writes one candidate and then exits 1) and weights (sft on planner-teacher rounds, grpo on sampled rollouts, and a fixed direction edit). This file names round-robin; CI also runs it with the alternation and UCB factories, and checks the three runs' total costs differ by at most one move's cost. Every move is gated on 8 fresh rounds from the val seed pool, and a harness move must first pass its method's own selector on the fixed val tasks.",
+  "integration_dir": "integrations/tank-war",
+  "suite": "tasks/suite.jsonl",
+  "work_dir": "runs/tank-e2e-baselines",
+  "validation_tasks": {"split": "val", "limit": 4},
+  "gate": {"rounds": 8, "looks": 1, "min_effect": 0.0, "confidence": 0.3},
+  "harness_tasks": {"split": "train", "limit": 4},
+  "episode_budget": 6,
+  "samples_per_task": 2,
+  "budget": {"unit": "usd", "limit": 0.2, "gpu_hour_usd": 2.5},
+  "schedule": [],
+  "requires": {"env": [], "commands": ["node"], "paths": []},
+  "components": {
+    "model_source": {"factory": "tests.fakes.tank:model_source"},
+    "endpoints": {"factory": "tests.fakes.tank:endpoints"},
+    "runner": {"factory": "honing.backends.tank.e2e:episode_runner"},
+    "grader": {"factory": "honing.backends.tank.e2e:grader"},
+    "trainer": {"factory": "tests.fakes.tank:trainer"},
+    "trainers": {
+      "direction_edit": {"factory": "tests.fakes.tank:direction_edit_trainer"}
+    },
+    "data": {"factory": "honing.backends.tank.e2e:demonstrations", "args": {"limit": 2}},
+    "rollout": {"factory": "honing.backends.tank.e2e:rollouts"},
+    "method": {
+      "factory": "honing.backends.tank.e2e:gepa_method",
+      "args": {
+        "chat": {
+          "factory": "tests.fakes.tank:chat",
+          "args": {"expect_decisions": true, "cost_per_call": 0.002, "repeat": 20}
+        },
+        "traces": {"factory": "honing.backends.tank.e2e:trace_source"},
+        "max_metric_calls": 100,
+        "minibatch_size": 3
+      }
+    },
+    "methods": [
+      {
+        "factory": "honing.e2e.meta_harness:method",
+        "args": {
+          "proposer": {"factory": "tests.fakes.tank:proposer"},
+          "traces": {"factory": "honing.backends.tank.e2e:trace_source"}
+        }
+      }
+    ],
+    "scheduler": {
+      "factory": "honing.e2e.schedulers:round_robin",
+      "args": {
+        "seed": 0,
+        "arms": {
+          "harness": [
+            {"name": "gepa", "kind": "harness", "label": "gepa", "method": "gepa"},
+            {"name": "meta_harness", "kind": "harness", "label": "meta_harness", "method": "meta_harness", "episode_budget": 9}
+          ],
+          "weights": [
+            {"name": "sft", "kind": "train", "algorithm": "sft", "steps": 1, "contract": "typed_decisions"},
+            {"name": "grpo", "kind": "train", "algorithm": "grpo", "steps": 1, "contract": "typed_decisions"},
+            {
+              "name": "direction_edit",
+              "kind": "train",
+              "algorithm": "direction_edit",
+              "contract": "typed_decisions",
+              "trainer": "direction_edit",
+              "direction_edit": {"question": "weapon", "target": "fire", "strength": 1.0}
+            }
+          ]
+        }
+      }
+    }
+  }
+}

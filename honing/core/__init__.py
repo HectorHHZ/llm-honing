@@ -63,6 +63,7 @@ from honing.core.harness import (
     MethodRequirements,
     ProposeResult,
     RunnerSupport,
+    SkipKind,
     Task,
 )
 from honing.core.numerics import Granularity, NumericsMode, NumericsPolicy, QuantScheme
@@ -237,6 +238,7 @@ __all__ = [
     "ServingWeights",
     "SettleMode",
     "SignalKind",
+    "SkipKind",
     "StepRecord",
     "StepResult",
     "StructureAddress",

@@ -281,12 +281,13 @@ def test_the_levers_config_runs_both_methods_and_both_trainers_in_one_campaign(t
     outcomes = run.campaign.run(ScriptedScheduler(run.moves))
 
     assert [outcome.skipped_reason for outcome in outcomes] == [
-        "gepa proposed nothing",
+        "gepa proposed nothing: minibatch sum 1.5 -> 1.5",
         None,
         None,
-        "meta_harness proposed nothing",
+        "meta_harness proposed nothing: candidate controller_1 scored 0.5, not above 0.5",
         None,
     ]
+    assert [outcome.skip for outcome in outcomes] == ["nothing_found", None, None, "nothing_found", None]
     assert all(outcome.release is None for outcome in outcomes)
     records = [json.loads(line) for line in run.campaign.chain.record_path.read_text().splitlines()]
     assert [record["op"] for record in records] == ["publish", "skip", "reject", "reject", "skip", "reject"]
