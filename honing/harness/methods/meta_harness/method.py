@@ -181,7 +181,10 @@ class MetaHarnessMethod:
                 len(search),
                 context.episode_budget,
             )
-            return ProposeResult(proposal=None, state=archive.to_state())
+            detail = (
+                f"{needed} episodes are needed on {len(search)} search tasks; the move allows {context.episode_budget}"
+            )
+            return ProposeResult(proposal=None, state=archive.to_state(), skip="exhausted", skip_detail=detail)
 
         spent = 0
         if served.policy != checksum:
@@ -192,11 +195,23 @@ class MetaHarnessMethod:
         directory = self.work_dir / ARCHIVE_DIR
         write_archive(archive, directory, agent=context.current.agent, policy=checksum)
         exit_code = self.proposer.run(_prompt(archive, directory), directory, instructions=self.skill)
+        if exit_code != 0:
+            # A crashed or timed-out proposer is a failure outside the method, not a search that found nothing.
+            _LOGGER.warning(
+                "Meta-Harness iteration %d: the proposer exited with code %d", archive.iteration, exit_code
+            )
+            return ProposeResult(
+                proposal=None,
+                state=archive.to_state(),
+                episodes_spent=spent,
+                skip="infrastructure",
+                skip_detail=f"the proposer exited with code {exit_code}",
+            )
         try:
-            candidate = _read_proposal(archive, directory, exit_code, context.current.agent)
+            candidate = _read_proposal(archive, directory, context.current.agent)
         except (ValueError, OSError) as error:
             _LOGGER.warning("Meta-Harness iteration %d proposed nothing: %s", archive.iteration, error)
-            return ProposeResult(proposal=None, state=archive.to_state(), episodes_spent=spent)
+            return _found_nothing(archive, spent, f"the proposal could not be read: {error}")
 
         spec = candidate.spec(context.current.agent)
         if context.episode_budget - spent - len(search) >= 1:
@@ -204,13 +219,13 @@ class MetaHarnessMethod:
             failure = _smoke_test(context, spec, search[0])
             if failure is not None:
                 _LOGGER.warning("Meta-Harness candidate %s failed its smoke test: %s", candidate.name, failure)
-                return ProposeResult(proposal=None, state=archive.to_state(), episodes_spent=spent)
+                return _found_nothing(archive, spent, f"candidate {candidate.name} failed its smoke test")
 
         records, refused = _run_candidate(context, spec, search)
         spent += len(records)
         if refused is not None:
             _LOGGER.warning("the runner refused Meta-Harness candidate %s: %s", candidate.name, refused)
-            return ProposeResult(proposal=None, state=archive.to_state(), episodes_spent=spent)
+            return _found_nothing(archive, spent, f"the runner refused candidate {candidate.name}")
         archive = archive.add(candidate).score(
             candidate.name, [r.score for r in records], checksum, self._traces(records)
         )
@@ -224,7 +239,9 @@ class MetaHarnessMethod:
                 served_mean,
                 archive.served,
             )
-            return ProposeResult(proposal=None, state=archive.to_state(), episodes_spent=spent)
+            return _found_nothing(
+                archive, spent, f"candidate {candidate.name} scored {mean:.4g}, not above {served_mean:.4g}"
+            )
 
         note = f"{candidate.name}: {candidate.hypothesis}; search mean {served_mean:.4g} -> {mean:.4g}"
         return ProposeResult(
@@ -292,10 +309,14 @@ def _prompt(archive: Archive, directory: Path) -> str:
     )
 
 
-def _read_proposal(archive: Archive, directory: Path, exit_code: int, agent: str) -> Candidate:
-    """The candidate the proposer wrote. Raises ``ValueError`` or ``OSError`` when there is none to evaluate."""
-    if exit_code != 0:
-        raise ValueError(f"the proposer exited with code {exit_code}")
+def _found_nothing(archive: Archive, spent: int, detail: str) -> ProposeResult:
+    return ProposeResult(
+        proposal=None, state=archive.to_state(), episodes_spent=spent, skip="nothing_found", skip_detail=detail
+    )
+
+
+def _read_proposal(archive: Archive, directory: Path, agent: str) -> Candidate:
+    """The candidate a proposer that exited 0 wrote. Raises ``ValueError`` or ``OSError`` when there is none."""
     pending = json.loads((directory / PENDING_FILE).read_text(encoding="utf-8"))
     entries = pending.get("candidates") if isinstance(pending, dict) else None
     if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):

@@ -101,6 +101,7 @@ from honing.e2e.components import (
     missing_requirements,
     scheduler_or_script,
 )
+from honing.e2e.schedulers import PARSE_MOVE
 from honing.release import EpisodeEvaluator, Gate, ReleaseChain
 
 DEFAULT_INTEGRATION = "integrations/tank-war"
@@ -378,6 +379,7 @@ def build(config: Mapping[str, Any], root: Path, work_dir: Path | None = None) -
     )
     budget = budget_from_config(config.get("budget"))
     context.shared["budget"] = budget
+    context.shared[PARSE_MOVE] = _move  # for a baseline scheduler's arms (honing.e2e.schedulers)
     components = config.get("components", {})
     for slot, protocol, required in SLOTS:
         if slot in components:
@@ -418,9 +420,11 @@ def build(config: Mapping[str, Any], root: Path, work_dir: Path | None = None) -
     )
     campaign.start(c["model_source"], work, harness_seed=seed_harness(integration_dir))  # type: ignore[arg-type]
     moves = tuple(_move(entry) for entry in config.get("schedule", ({"kind": "harness"}, {"kind": "train"})))
-    for move in moves:
-        campaign.check_move(move)  # refuse a step for a trainer or method the config does not build
-    return E2ERun(campaign, moves, context, scheduler_or_script(c, moves))
+    scheduler = scheduler_or_script(c, moves)
+    # Refuse a step, or a scheduler's arm, for a trainer or method the config does not build.
+    for move in (*moves, *getattr(scheduler, "moves", ())):
+        campaign.check_move(move)
+    return E2ERun(campaign, moves, context, scheduler)
 
 
 def summarize(outcomes: Sequence[StepOutcome], run: E2ERun) -> dict[str, object]:

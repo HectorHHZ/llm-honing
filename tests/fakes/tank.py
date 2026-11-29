@@ -278,13 +278,14 @@ def chat(
     replies: tuple[str, ...] = (EAGER_QUESTIONS,),
     expect_decisions: bool = False,
     cost_per_call: float | None = None,
+    repeat: int = 1,
 ) -> FakeChatModel:
-    """GEPA's reflection model: returns ``replies`` in order, each priced at ``cost_per_call``.
+    """GEPA's reflection model: returns ``replies`` in order, ``repeat`` times over, each priced at ``cost_per_call``.
 
     With ``expect_decisions`` it checks each prompt shows the rounds' decisions.
     """
     model = DecisionReadingChatModel if expect_decisions else FakeChatModel
-    return model(list(replies), cost_per_call=cost_per_call)
+    return model(list(replies) * repeat, cost_per_call=cost_per_call)
 
 
 class FakeDirectionEditTrainer(FakeTrainer):
@@ -303,7 +304,10 @@ class FakeDirectionEditTrainer(FakeTrainer):
         self.batches.append(batch)
         quality = self.world.quality[base.checkpoint.checksum] + self.gain * spec.strength
         snapshot = self.world.snapshot(base.architecture, quality)
-        return TrainResult(snapshot=snapshot, metrics={"strength": spec.strength})
+        # A real direction edit reports its whole run's GPU time (#167); the stand-in charges one step of it.
+        return TrainResult(
+            snapshot=snapshot, metrics={"strength": spec.strength}, gpu_seconds=self.gpu_seconds_per_step
+        )
 
 
 def scripted_corrections(

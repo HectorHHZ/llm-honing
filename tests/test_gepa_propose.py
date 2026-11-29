@@ -114,6 +114,7 @@ def test_an_improving_reply_changes_only_the_chosen_component() -> None:
     result = fixture.propose()
 
     assert result.proposal is not None
+    assert (result.skip, result.skip_detail) == (None, "")
     assert _changed_paths(result.proposal.spec) == {INSTRUCTIONS}
     assert result.proposal.spec.get(INSTRUCTIONS) == HarnessFile(
         kind="instructions", content="Solve the task. Verify the result before answering."
@@ -151,6 +152,7 @@ def test_a_non_improving_reply_proposes_nothing_but_charges_both_minibatches() -
     result = fixture.propose()
 
     assert result.proposal is None
+    assert (result.skip, result.skip_detail) == ("nothing_found", "minibatch sum 1.5 -> 1.5")
     assert _archive(result).metric_calls == 6
     assert result.episodes_spent == 6
     assert len(_archive(result).candidates) == 1
@@ -164,6 +166,7 @@ def test_an_empty_extraction_proposes_nothing_and_runs_no_child(reply: str) -> N
     result = fixture.propose()
 
     assert result.proposal is None
+    assert result.skip == "nothing_found" and "empty or repeated" in result.skip_detail
     assert fixture.runner.runs == 3
     assert (_archive(result).metric_calls, result.episodes_spent) == (3, 3)
 
@@ -176,6 +179,7 @@ def test_a_reply_repeating_the_current_text_proposes_nothing_and_runs_no_child()
     result = fixture.propose()
 
     assert result.proposal is None
+    assert result.skip == "nothing_found" and "empty or repeated" in result.skip_detail
     assert len(fixture.chat.conversations) == 1
     assert fixture.runner.runs == 3
     assert (_archive(result).metric_calls, result.episodes_spent) == (3, 3)
@@ -203,6 +207,8 @@ def test_an_exhausted_budget_proposes_nothing_and_runs_nothing() -> None:
     state = Archive.from_state(fixture.method.initial_state(SEED)).charge(6).to_state()
 
     result = fixture.propose(state)
+
+    assert (result.skip, result.skip_detail) == ("exhausted", "6 metric calls spent of max_metric_calls 6")
 
     assert (result.proposal, result.episodes_spent, dict(result.state)) == (None, 0, state)
     assert (fixture.runner.runs, fixture.grader.grades, fixture.chat.conversations) == (0, 0, [])
@@ -381,6 +387,7 @@ def test_the_perfect_score_skip_follows_upstream(perfect_score: float, skips: bo
     assert (fixture.chat.conversations == []) == skips
     if skips:
         assert result.proposal is None
+        assert (result.skip, result.skip_detail) == ("nothing_found", "the parent scored perfectly on the minibatch")
         assert result.episodes_spent == 3
         # Upstream skips before the component selector runs, so the cursor has not moved.
         assert _archive(result).candidates[0].component_cursor == 0
@@ -466,6 +473,8 @@ def test_too_small_an_episode_budget_proposes_nothing_before_drawing() -> None:
 
     result = fixture.propose(state, episode_budget=5)
 
+    assert (result.skip, result.skip_detail) == ("exhausted", "a minibatch needs 6 episodes; the move allows 5")
+
     assert (result.proposal, result.episodes_spent, dict(result.state)) == (None, 0, state)
     assert fixture.runner.runs == 0
 
@@ -492,6 +501,7 @@ def test_a_runner_refusing_the_child_proposes_nothing_and_charges_what_ran() -> 
     result = fixture.propose()
 
     assert result.proposal is None
+    assert (result.skip, result.skip_detail) == ("nothing_found", "the runner refused the child harness")
     assert (fixture.runner.runs, result.episodes_spent, _archive(result).metric_calls) == (3, 3, 3)
 
 
@@ -517,6 +527,8 @@ def test_a_chat_model_error_proposes_nothing_logs_one_line_and_charges_only_the_
         result = fixture.propose()
 
     assert result.proposal is None
+    # A failed call is not a search that found nothing, so a scheduler can leave it out of the method's record.
+    assert (result.skip, result.skip_detail) == ("infrastructure", f"the reflection call on {INSTRUCTIONS} failed")
     # The parent's minibatch ran and is charged; no child ran.
     assert (fixture.runner.runs, result.episodes_spent, _archive(result).metric_calls) == (3, 3, 3)
     [log] = caplog.records

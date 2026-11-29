@@ -514,6 +514,7 @@ campaign.run(scheduler)                           # one candidate per move, sett
 campaign.step(scheduler)                          # one move, or None when the scheduler stops
 campaign.rollback(release_id)                     # restore a whole release
 restore_scheduler(scheduler, record_path)         # resume a scheduler from the commit record
+campaign.restore_spend(record_path)               # resume the spend from the commit record
 ```
 
 For each move the campaign builds one candidate, checks the rules, runs the gate, and
@@ -540,7 +541,11 @@ published with the next accepted release, whatever its kind.
 **A scheduler sees every move, and keeps its own state.** `CampaignState.history` holds a
 `StepRecord` for every move the campaign advanced, published, rejected, or skipped: the
 move, its label, the head it was built on, the release it published, the reason, and the
-`gate_*` metrics (none for a skip). `metrics_from` says whose run those metrics come from:
+`gate_*` metrics (none for a skip). A skip also carries its kind, as the method's
+`ProposeResult.skip` gave it and the record's skip line holds it: `nothing_found` (it searched
+and found no better harness), `infrastructure` (a chat call or the proposer process failed),
+or `exhausted` (it cannot run again under its settings, such as a spent `max_metric_calls`);
+`None` when the method did not say, which a reader takes as `nothing_found`. `metrics_from` says whose run those metrics come from:
 `"gate"`, or `"method"` when a harness method's own selector rejected the candidate on
 `method_evaluator` and the gate never ran. A scheduler learns from a rejection there, which the
 releases alone never show. Its own state follows the method-state rules: it is JSON-native
@@ -560,7 +565,28 @@ one, so a restart loses the last result. For example, `HistoryScheduler([TRAIN])
 fake in `tests/fakes/scheduler.py`) with a trainer that makes the model worse ends with
 `rejected == (0,)` in memory. The record's last line holds `"rejected": []`, and a
 scheduler restored from it never learns that step 0 was rejected. Rebuilding the history
-from the record belongs with rebuilding the chain.
+from the record belongs with rebuilding the chain. Until then, a scheduler can read that result
+itself: `restore_scheduler` hands the record to a scheduler with a `restore_from_record` method,
+after `restore_state`. The baselines below use it to charge the move their state names as pending. A resumed campaign restores its spend the same way, before its first move:
+`Campaign.restore_spend` sums every move line's cost, and a line with no cost, or with unknown
+dollars under a dollar budget, stops it as a live move with unknown dollars would. A move that
+crashed before writing its line is not in the record, and is not charged.
+
+**Three baseline schedulers choose among fixed moves** (`honing/campaign/baselines.py`, #178).
+The moves are arms, named and grouped by lever, such as harness (GEPA, Meta-Harness) and
+weights (sft, grpo, a direction edit). Round-robin takes every arm in turn, levers ignored, in
+an order shuffled once from a seed. Alternation takes harness then weights, always harness
+first as BetterTogether does, and each lever's arms in turn; only the order inside a lever is
+seeded. UCB1 scores every arm on its total gate gain over its total cost in the budget's unit
+(dollars without a budget), scaled to [0, 1] between the usable arms, plus the UCB1 bonus;
+its constant is part of its state. A published move gains its candidate's gate mean less the
+incumbent's; a rejection and a `nothing_found` skip gain 0; an `infrastructure` skip counts as
+a pull and is charged to the spend, but stays out of the arm's gain and cost; an `exhausted`
+skip removes the arm, and the scheduler stops once every arm is removed. Each choice is a pure
+function of the arms' pulls, so a hindsight table can replay it. The campaign's budget stops
+them; with `admit_by_expected_cost` a baseline also passes over an arm whose mean cost over
+the moves that ran exceeds what is left, and stops when none fits. Config factories are in
+`honing/e2e/schedulers.py`.
 
 **Every runner has the same scheduler slot.** The pipeline, tank, and RA2 configs take an
 optional `scheduler` component. Without one, a `ScriptedScheduler` replays the moves of the

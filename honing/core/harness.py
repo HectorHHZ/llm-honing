@@ -20,6 +20,11 @@ from typing import Literal, get_args
 from honing.core.errors import require, require_choice
 
 HarnessFileKind = Literal["instructions", "skill", "command", "settings", "hook", "program"]
+#: Why a method proposed nothing. ``nothing_found``: it searched and found no
+#: better harness. ``infrastructure``: something outside the method failed, such
+#: as a chat call or the proposer process. ``exhausted``: it cannot run again
+#: under its settings, such as a spent metric-call budget.
+SkipKind = Literal["nothing_found", "infrastructure", "exhausted"]
 
 
 @dataclass(frozen=True)
@@ -197,14 +202,27 @@ class ProposeResult:
     that proposes nothing has still spent episodes and advanced the method.
     ``episodes_spent`` is how many episodes the attempt ran itself, so a
     restarted campaign can enforce its budgets from the commit record.
+
+    ``skip`` says why an attempt proposed nothing, and ``skip_detail`` says it
+    in words for the record. ``None`` means the method did not say; a reader
+    treats it as ``"nothing_found"``. Both belong only to an attempt with no
+    proposal.
     """
 
     proposal: HarnessProposal | None
     state: Mapping[str, object]
     episodes_spent: int = 0
+    skip: SkipKind | None = None
+    skip_detail: str = ""
 
     def __post_init__(self) -> None:
         require(self.episodes_spent >= 0, f"episodes_spent must be >= 0, got {self.episodes_spent}")
+        if self.skip is not None:
+            require_choice(self.skip, get_args(SkipKind), "ProposeResult.skip")
+        require(
+            self.proposal is None or (self.skip is None and not self.skip_detail),
+            "a skip kind and detail belong only to an attempt that proposed nothing",
+        )
 
 
 @dataclass(frozen=True)

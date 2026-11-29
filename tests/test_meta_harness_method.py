@@ -188,6 +188,7 @@ def test_a_candidate_that_does_not_beat_the_served_one_on_the_search_tasks_is_ke
     result = method.propose(_context(method.initial_state(SEED_HARNESS)))
 
     assert result.proposal is None and result.episodes_spent == FULL
+    assert (result.skip, result.skip_detail) == ("nothing_found", "candidate terse scored 0.5, not above 0.5")
     # The tie stays in the archive, scored, for the next proposer to read.
     archive = Archive.from_state(result.state)
     assert archive.served == "seed" and archive.get("terse").scores == (0.5,) * 3
@@ -283,6 +284,11 @@ def test_an_unusable_agent_result_proposes_nothing(tmp_path: Path, case: str) ->
     result = method.propose(_context(method.initial_state(SEED_HARNESS), runner=runner))
 
     assert result.proposal is None
+    # A proposer that failed is outside the method; one that exited 0 with nothing usable found nothing.
+    if case == "nonzero exit":
+        assert (result.skip, result.skip_detail) == ("infrastructure", "the proposer exited with code 1")
+    else:
+        assert result.skip == "nothing_found" and result.skip_detail.startswith("the proposal could not be read: ")
     # Only the baseline ran, and it stays in the archive.
     archive = Archive.from_state(result.state)
     assert [candidate.name for candidate in archive.candidates] == ["seed"]
@@ -319,6 +325,7 @@ def test_a_candidate_that_fails_its_smoke_test_is_not_proposed_or_kept(
     result = method.propose(_context(method.initial_state(SEED_HARNESS), runner=runner))
 
     assert result.proposal is None
+    assert (result.skip, result.skip_detail) == ("nothing_found", "candidate child failed its smoke test")
     assert [candidate.name for candidate in Archive.from_state(result.state).candidates] == ["seed"]
     assert result.episodes_spent == len(SEARCH) + 1 == runner.runs
 
@@ -342,6 +349,7 @@ def test_a_refusal_in_the_search_run_proposes_nothing(tmp_path: Path) -> None:
     result = method.propose(_context(method.initial_state(SEED_HARNESS), runner=runner, budget=FULL - 1))
 
     assert result.proposal is None
+    assert (result.skip, result.skip_detail) == ("nothing_found", "the runner refused candidate child")
     assert [candidate.name for candidate in Archive.from_state(result.state).candidates] == ["seed"]
 
 
@@ -354,6 +362,7 @@ def test_a_move_that_cannot_score_the_candidate_does_not_run_the_proposer(tmp_pa
     result = method.propose(_context(method.initial_state(SEED_HARNESS), runner=runner, budget=budget))
 
     assert result.proposal is None and result.episodes_spent == 0 == runner.runs
+    assert result.skip == "exhausted" and result.skip_detail.endswith(f"the move allows {budget}")
     assert proposer.calls == []
 
 

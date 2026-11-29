@@ -217,11 +217,14 @@ class GEPAMethod:
         # Upstream checks the budget before each iteration starts (engine.py:731), so an
         # iteration may overshoot it; nothing is drawn or run once it is reached.
         if archive.metric_calls >= config.max_metric_calls:
-            return ProposeResult(proposal=None, state=archive.to_state())
+            detail = f"{archive.metric_calls} metric calls spent of max_metric_calls {config.max_metric_calls}"
+            return ProposeResult(proposal=None, state=archive.to_state(), skip="exhausted", skip_detail=detail)
         # Checked before any draw, with the worst case, so a retry under a larger
         # budget repeats the same parent and minibatch.
         if 2 * config.minibatch_size > context.episode_budget:
-            return ProposeResult(proposal=None, state=archive.to_state())
+            needed = 2 * config.minibatch_size
+            detail = f"a minibatch needs {needed} episodes; the move allows {context.episode_budget}"
+            return ProposeResult(proposal=None, state=archive.to_state(), skip="exhausted", skip_detail=detail)
 
         archive, parent_index = archive.sample_parent()
         tasks = {task.task_id: task for task in context.tasks}
@@ -236,7 +239,7 @@ class GEPAMethod:
         spent = ran
         before = [record.score for record in parent_records]
         if config.skip_perfect_score and all(score >= config.perfect_score for score in before):
-            return ProposeResult(proposal=None, state=archive.to_state(), episodes_spent=spent)
+            return _found_nothing(archive, spent, "the parent scored perfectly on the minibatch")
 
         archive, path = archive.next_component(parent_index)
         current = dict(parent.components)[path]
@@ -248,8 +251,16 @@ class GEPAMethod:
         # minibatch to learn nothing, and a noisy runner could even accept it.
         # The extracted text is stripped, so a repeat is compared stripped too:
         # otherwise a seed ending in a newline never matches its own repeat.
+        if text is None:
+            return ProposeResult(
+                proposal=None,
+                state=archive.to_state(),
+                episodes_spent=spent,
+                skip="infrastructure",
+                skip_detail=f"the reflection call on {path} failed",
+            )
         if not text or text.strip() == current.strip():
-            return ProposeResult(proposal=None, state=archive.to_state(), episodes_spent=spent)
+            return _found_nothing(archive, spent, f"the reflection on {path} was empty or repeated it")
 
         child_components = {**dict(parent.components), path: text}
         child_spec = _spec_of(context.current, ArchiveCandidate(tuple(sorted(child_components.items())), parent_index))
@@ -257,10 +268,10 @@ class GEPAMethod:
         archive = archive.charge(ran)
         spent += ran
         if refused is not None:
-            return ProposeResult(proposal=None, state=archive.to_state(), episodes_spent=spent)
+            return _found_nothing(archive, spent, "the runner refused the child harness")
         after = [record.score for record in child_records]
         if not improves(before, after):
-            return ProposeResult(proposal=None, state=archive.to_state(), episodes_spent=spent)
+            return _found_nothing(archive, spent, f"minibatch sum {sum(before):.4g} -> {sum(after):.4g}")
 
         # The parent's cursor has already advanced, so the child starts after the
         # component just rewritten, as upstream's GEPAState does.
@@ -325,8 +336,11 @@ class GEPAMethod:
         fresh = iter(asyncio.run(_gather(context, spec, missing)))
         return [cached[task.task_id] if task.task_id in cached else next(fresh) for task in batch], len(missing)
 
-    def _reflect(self, current: str, path: str, batch: Sequence[Task], records: Sequence[EpisodeRecord]) -> str:
-        """Render upstream's reflection prompt, ask the chat model, and extract the new text ("" if none)."""
+    def _reflect(self, current: str, path: str, batch: Sequence[Task], records: Sequence[EpisodeRecord]) -> str | None:
+        """Render upstream's reflection prompt, ask the chat model, and extract the new text.
+
+        Returns "" when the reply holds none, and ``None`` when the call failed.
+        """
         _require_gepa()
         from gepa.strategies.instruction_proposal import InstructionProposalSignature
 
@@ -361,7 +375,7 @@ class GEPAMethod:
             # a bug in a chat client included, propagates: upstream swallows every
             # exception here, which would hide it. The error's message holds no reply body.
             _LOGGER.warning("GEPA reflection on %s failed: %s; proposing nothing this iteration", path, error)
-            return ""
+            return None
         return extract_text(reply.text)
 
     def _outputs(self, record: EpisodeRecord) -> str:
@@ -416,6 +430,12 @@ def _policy_of(evaluation: EvaluationResult) -> str:
             f"GEPA needs the gate's episode records, all under one set of weights; got checksums {sorted(checksums)}"
         )
     return checksums.pop()
+
+
+def _found_nothing(archive: Archive, spent: int, detail: str) -> ProposeResult:
+    return ProposeResult(
+        proposal=None, state=archive.to_state(), episodes_spent=spent, skip="nothing_found", skip_detail=detail
+    )
 
 
 def improves(before: Sequence[float], after: Sequence[float]) -> bool:

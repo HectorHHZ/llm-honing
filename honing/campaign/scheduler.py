@@ -68,7 +68,10 @@ def restore_scheduler(scheduler: CoAdaptScheduler, record_path: Path) -> bool:
     """Restore ``scheduler`` from the last state a commit record holds, and say whether it held one.
 
     State written by another scheduler, or under another schema version, is
-    refused before the scheduler reads it.
+    refused before the scheduler reads it. A scheduler with a
+    ``restore_from_record(record_path)`` method is then handed the record, so
+    it can read the result of the move its state was exported before (see
+    :class:`~honing.core.CoAdaptScheduler`).
     """
     recorded = read_scheduler_state(record_path)
     if recorded is None:
@@ -76,4 +79,7 @@ def restore_scheduler(scheduler: CoAdaptScheduler, record_path: Path) -> bool:
     written_by, state = recorded
     rules.scheduler_state_schema_matches(state, written_by, scheduler.name, scheduler.state_schema_version)
     scheduler.restore_state(state)
+    from_record = getattr(scheduler, "restore_from_record", None)
+    if callable(from_record):
+        from_record(record_path)
     return True
