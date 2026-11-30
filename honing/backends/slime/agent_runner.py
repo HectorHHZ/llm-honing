@@ -47,6 +47,7 @@ from honing.backends.slime.trainer import SlimeEnvironment
 from honing.core import (
     ContractError,
     EpisodeOutcome,
+    HarnessFile,
     HarnessSpec,
     HoningError,
     PolicyEndpoint,
@@ -205,6 +206,32 @@ def _name(path: str, kind: str) -> str:
     return name
 
 
+def _claude_md(files: Sequence[tuple[str, HarnessFile]]) -> list[Placement]:
+    """CLAUDE.md from the instructions files: one as it is, several joined in path order by a blank line."""
+    instructions = [(path, file) for path, file in files if file.kind == "instructions"]
+    if len(instructions) == 1:
+        return [Placement("CLAUDE.md", instructions[0][1].content, (instructions[0][0],))]
+    if not instructions:
+        return []
+    joined = "\n\n".join(file.content.rstrip("\n") for _, file in instructions) + "\n"
+    return [Placement("CLAUDE.md", joined, tuple(path for path, _ in instructions))]
+
+
+def _settings(files: Sequence[tuple[str, HarnessFile]]) -> list[Placement]:
+    """.claude/settings.json from the settings file, of which there is at most one, holding a JSON object."""
+    settings = [(path, file) for path, file in files if file.kind == "settings"]
+    if len(settings) > 1:
+        raise HarnessRefusedError(f"Claude Code reads one project settings file, and the spec has {len(settings)}")
+    for path, file in settings:
+        try:
+            parsed = json.loads(file.content)
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            raise HarnessRefusedError(f"the settings file {path!r} must hold a JSON object")
+    return [Placement(".claude/settings.json", file.content, (path,)) for path, file in settings]
+
+
 def place_harness(spec: HarnessSpec) -> tuple[Placement, ...]:
     """Where each harness file goes in the agent's working directory, for Claude Code.
 
@@ -228,24 +255,7 @@ def place_harness(spec: HarnessSpec) -> tuple[Placement, ...]:
     if unsupported:
         raise HarnessRefusedError(f"Claude Code on slime takes {sorted(SUPPORT.file_kinds)}, not {unsupported}")
     files = sorted(spec.files, key=lambda item: item[0])
-    placements: list[Placement] = []
-    instructions = [(path, file) for path, file in files if file.kind == "instructions"]
-    if len(instructions) == 1:
-        placements.append(Placement("CLAUDE.md", instructions[0][1].content, (instructions[0][0],)))
-    elif instructions:
-        joined = "\n\n".join(file.content.rstrip("\n") for _, file in instructions) + "\n"
-        placements.append(Placement("CLAUDE.md", joined, tuple(path for path, _ in instructions)))
-    settings = [(path, file) for path, file in files if file.kind == "settings"]
-    if len(settings) > 1:
-        raise HarnessRefusedError(f"Claude Code reads one project settings file, and the spec has {len(settings)}")
-    for path, file in settings:
-        try:
-            parsed = json.loads(file.content)
-        except ValueError:
-            parsed = None
-        if not isinstance(parsed, dict):
-            raise HarnessRefusedError(f"the settings file {path!r} must hold a JSON object")
-        placements.append(Placement(".claude/settings.json", file.content, (path,)))
+    placements = [*_claude_md(files), *_settings(files)]
     for path, file in files:
         if file.kind == "skill":
             placements.append(Placement(f".claude/skills/{_name(path, 'skill')}/SKILL.md", file.content, (path,)))
