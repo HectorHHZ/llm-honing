@@ -46,7 +46,23 @@ list of `[name, value]` pairs, and a sample's options keep that order.
   "references": ["<record id>", "..."],
   "metadata": {
     "task": "...",
-    "honing": {"format": "honing-episode", "version": 1, "episode": "...", "chosen": [{"motion": "..."}, "..."]}
+    "honing": {
+      "format": "honing-episode",
+      "version": 2,
+      "episode": "...",
+      "chosen": [{"motion": "..."}, "..."],
+      "actions": [
+        {
+          "sampled_from": "model",
+          "applied": {"options": {"motion": "..."}, "controls": {"drive": "...", "turn": "...", "fire": false}},
+          "override": {"kind": "safety_projection", "detail": "..."},
+          "ack": null,
+          "eligibility": "behavior",
+          "eligibility_reason": null
+        },
+        "..."
+      ]
+    }
   }
 }
 ```
@@ -59,15 +75,53 @@ chose something other than the server's `choice`. So the choice travels in the
 report, not in the record. A request whose answer the game did not use is
 recorded but not referenced, and never trains.
 
+`actions[i]` keeps the three actions of `references[i]` apart (#259), as the
+row's `action` in `decisions.jsonl` has them:
+
+- `sampled_from`: `"model"` (drawn from the record's own probabilities),
+  `"greedy"` (the most probable option, of the admissible ones for a tank
+  motion), a distribution per question if the policy reshaped the model's, or
+  `null` when no policy drew it (a forced move, a scripted controller).
+- `applied`: the applied action in the question's option space and the game's
+  raw controls, or `null` where the game does not report it (a tank
+  `controls-v3` row: the assist acts frame by frame after the decision).
+- `override`: `null` when applied is selected, else `{kind, detail}` with
+  `kind` one of `safety_projection`, `permission_veto`, `forced`, `scripted`,
+  `human`, as the controller reported it. A change nothing reported, an
+  injected controller fault included, has kind `null` and no detail: the
+  report never names its cause.
+- `ack`: the engine's acknowledgement where there is one (Griddly: the next
+  frame's hash).
+- `eligibility`: `behavior`; `label`, which trains as a label but never as a
+  behavior sample (a teacher's answer, or a greedy choice with
+  `eligibility_reason` `greedy`); or `ineligible`, which never trains, with
+  its reason (`forced`, `scripted`).
+
+The label is the selected action, paired with its own distribution. An
+applied action is never paired with the model's probabilities, and a decision
+keeps behavior probabilities only when it is `behavior` (`ReefDataProvider`).
+A contract that asks for them gets a job's behavior samples only: the rest
+are dropped and logged, so a greedy gate round drops whole and a rollout's
+group stays whole, and a job with no behavior sample is passed over (see Job
+data). An
+`ineligible` decision is dropped under any contract. An overridden decision
+stays `behavior`, so a recipe can filter it later.
+A version 1 report still reads, with every action `null`, and none of its
+decisions is a behavior sample.
+
 **Ids.** A decision record's id is the first 32 hex digits of a SHA-256 over
-the format, its version, the `episode` tag and the request's `id`. A report's
-id hashes the episode alone. A resend is then a retry that Reef stores once,
+the format, the id version (1, not the payload's), the `episode` tag and the
+request's `id`. A report's id hashes the episode alone, so a version 2 report
+of an episode keeps its version 1 id. A resend is then a retry that Reef stores once,
 and a report names its records without asking Reef for receipts. The
 `episode` tag must be unique to one attempt of one episode, because Reef
 refuses the same id with other content. A request needs a string `id`, unique
-within its episode, branches included: the id leaves the branch out because a
-`decisions.jsonl` row does not name its branch, and the report finds a row's
-record by the row's id alone.
+within its episode, branches included: the id leaves the branch out, and the
+report finds a row's record by the row's id alone. A `decisions.jsonl` row
+names the branch its request was in (`branch`, `null` for a request of its
+own), so a record rebuilt from the row is the decision server's exactly, and a
+round recorded live imports again with no conflict. A row written before rows
+named their branch reads as `null`.
 
 **Tags.** `episode`, `task`, `release`, `harness` and `policy` (the policy
 checksum) for a campaign's episodes. A game outside a campaign tags `game`,
@@ -167,11 +221,15 @@ row, and `tests/test_reef_records.py` checks this on the tank fixtures.
 
 `provider.py` reads what Reef hands back. Honing's recipe
 (`integrations/reef/`) has Reef spool each training job's data to
-`<spool>/<job id>.json` and keep the job running until Honing writes
-`<job id>.consumed`. `ReefDataProvider` is the campaign's `DataProvider` over
-that spool. At a train move it takes the oldest job no move consumed and Reef
-did not cancel, turns it into one `typed_decisions` batch, and marks it
-consumed. Reef then ends the job with nothing published.
+`<spool>/<job id>.json` and keep the job running until Honing marks it
+consumed. `ReefDataProvider` is the campaign's `DataProvider` over that spool.
+At a train move it takes the oldest job that no move of the same contract kind
+consumed and Reef did not cancel, turns it into one `typed_decisions` batch,
+and marks it consumed for that kind: `<job id>.consumed-rl` for a contract
+that asks for behavior probabilities, `<job id>.consumed-sft` for any other.
+A `<job id>.consumed` from before the two kinds counts for both. Reef ends the
+job, with nothing published, at its first marker; the data stays spooled for
+the other kind.
 
 - Each decision is the `DecisionSample` that `decision_from_row` builds from
   its row. The episode's score is its reward, its task the group, its
@@ -179,8 +237,13 @@ consumed. Reef then ends the job with nothing published.
   probabilities when the contract asks for them.
 - The batch id is `reef:<scenario>/<job id>`, and the commit record of the
   move names it (`candidate.batch_id`).
-- Reef consumed the job's records when it submitted the job, so data drawn for
-  a move the gate rejects never trains again, even after a restart.
+- A job trains at most once per kind, so a sampled decision can train once as
+  a label and once as a behavior sample (#259). Reef consumed the job's
+  records when it submitted the job, so data drawn for a move the gate rejects
+  never trains again for that kind, even after a restart.
+- A logprob move that finds no behavior sample in a job (all gate rounds, say)
+  marks it `consumed-rl`, logs it and takes the next job, so it never blocks;
+  the job stays for a label move.
 - How many episodes a batch holds is Reef's `pipeline.sample2job.job_samples`.
 
 ## Chat calls through Reef
