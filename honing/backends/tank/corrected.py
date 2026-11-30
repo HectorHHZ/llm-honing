@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from honing.backends.tank.decisions import decision_from_row
-from honing.backends.tank.raw_states import read_labels
+from honing.backends.tank.raw_states import labels_by_row
 from honing.backends.tank.traces import verify_outputs
 from honing.core import ContractError, DataContract, DecisionSample, TrainingBatch, require_choice
 from honing.harness.diagnosis import Diagnosis
@@ -112,11 +112,8 @@ def _corrected(diagnosis: Diagnosis, run: Path, labels: LabelSource) -> list[Dec
     ]
     answers: dict[int, dict[str, str]] = {}
     if labels == "teacher":
-        header, lines = read_labels(run)
-        if [line["request_id"] for line in lines] != [row["request_id"] for row in rows]:
-            raise ContractError(f"{run}/labels.jsonl does not label the rows of its decisions.jsonl. Label it again")
-        source = str(header["source"])
-        answers = {step: line["labels"] for step, line in enumerate(lines)}
+        source, by_row = labels_by_row(run)
+        answers = dict(enumerate(by_row))
     else:
         source = SYSTEM2
         for decision in diagnosis.decisions:
