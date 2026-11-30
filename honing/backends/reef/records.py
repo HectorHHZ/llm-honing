@@ -10,11 +10,21 @@ decision request has no chat messages, so Honing defines its own payload:
   writes it, so it holds what the model said, not what the game did.
 - **An episode report** is the grade of one episode: the score, the feedback,
   the task, and the episode's decisions in play order. Each decision is the
-  record id it references and the policy's choice for it. The choice is the
-  training label, and only the game knows it: a rollout draws it from the
-  probabilities, and safety can change the motion after the draw. So it
-  travels in the report, not in the record. A request whose answer the game
-  did not use is recorded but not referenced, and never trains.
+  record id it references, the policy's choice for it, and its
+  :class:`DecisionAction`. The choice is the training label, and only the game
+  knows it: a rollout draws it from the probabilities, and safety can change
+  the motion after the draw. So it travels in the report, not in the record. A
+  request whose answer the game did not use is recorded but not referenced,
+  and never trains.
+- **A decision's action** keeps three actions apart (#259): the model's answer
+  is the record's, the policy's selected action is the report's choice with
+  the distribution it was drawn from (``sampled_from``), and the action the
+  controller applied, with its reason when it differs (``override``) and the
+  engine's acknowledgement (``ack``). The label stays the selected action,
+  paired with its own distribution: an applied action is never paired with the
+  model's probabilities. ``eligibility`` says whether the decision can be a
+  behavior sample, a label only (a teacher's answer or a greedy choice), or
+  never trains.
 
 Record ids are computed from the episode and the request's ``id``. A resend is
 then a retry, which Reef stores once, and a report can name its records
@@ -50,7 +60,24 @@ from honing.core import ContractError, DecisionSample
 
 DECISION_FORMAT = "honing-decision"
 EPISODE_FORMAT = "honing-episode"
-FORMAT_VERSION = 1
+#: The decision record's payload version.
+DECISION_VERSION = 1
+#: The episode report's payload version. Version 2 adds each decision's action (#259); version 1 still reads.
+EPISODE_VERSION = 2
+EPISODE_VERSIONS = (1, 2)
+#: The version the record and report ids are derived under. It is not a payload version: a new payload keeps the ids
+#: of the records and reports already stored, so a resend stays a retry.
+_ID_VERSION = "1"
+
+#: What changed an applied action, as the controller reports it. An override of kind ``None`` is one nothing
+#: reported: the record says only that applied differs from selected, never what caused it.
+OVERRIDE_KINDS = ("safety_projection", "permission_veto", "forced", "scripted", "human")
+#: Overrides that stand in for the policy's choice instead of changing it, so they can apply the selected action.
+_REPLACING_KINDS = ("forced", "scripted", "human")
+#: ``behavior``: a behavior sample, its label drawn from ``sampled_from``. ``label``: a label only, never a behavior
+#: sample (a teacher's answer, or a greedy choice with the reason ``greedy``). ``ineligible``: never trains, with a
+#: reason (a forced move, a scripted controller).
+ELIGIBILITY = ("behavior", "label", "ineligible")
 
 #: The tags Honing sets. A campaign's episodes carry the first five. A game
 #: outside a campaign tags ``game``, and its scenario names the rest.
@@ -73,13 +100,13 @@ def decision_record_id(episode: str, request_id: str) -> str:
     """The id of the record of request ``request_id`` in ``episode``."""
     _require_text(episode, "the episode tag")
     _require_text(request_id, "a decision request's id")
-    return _digest(DECISION_FORMAT, str(FORMAT_VERSION), episode, request_id)
+    return _digest(DECISION_FORMAT, _ID_VERSION, episode, request_id)
 
 
 def episode_report_id(episode: str) -> str:
     """The id of ``episode``'s report, so a resent report is a retry."""
     _require_text(episode, "the episode tag")
-    return _digest(EPISODE_FORMAT, str(FORMAT_VERSION), episode)
+    return _digest(EPISODE_FORMAT, _ID_VERSION, episode)
 
 
 def tag_headers(tags: Mapping[str, str]) -> dict[str, str]:
@@ -141,7 +168,7 @@ class RecordedDecision:
         return {
             "honing": {
                 "format": DECISION_FORMAT,
-                "version": FORMAT_VERSION,
+                "version": DECISION_VERSION,
                 "request_id": self.request_id,
                 "branch": self.branch,
                 "parts": [[name, list(lines)] for name, lines in self.parts.items()],
@@ -158,7 +185,7 @@ class RecordedDecision:
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> RecordedDecision:
         """Read back a payload :meth:`payload` wrote, as Reef returns it. Refuses another format or version."""
-        body = _versioned(payload.get("honing"), DECISION_FORMAT)
+        body = _versioned(payload.get("honing"), DECISION_FORMAT, (DECISION_VERSION,))
         keys = {"format", "version", "request_id", "branch", "parts", "questions", "answers"}
         if set(body) != keys:
             raise ContractError(f"a {DECISION_FORMAT} record has keys {sorted(keys)}, got {sorted(body)}")
@@ -186,13 +213,19 @@ class RecordedDecision:
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any], tags: Mapping[str, str]) -> RecordedDecision:
-        """The record of the request behind one ``decisions.jsonl`` row: what the server was asked and answered."""
+        """The record of the request behind one ``decisions.jsonl`` row: what the server was asked and answered.
+
+        A row names the branch its request was in, as the server's record does, so a round recorded live and
+        imported again from its run directory makes the same records. A row written before rows named it has
+        no ``branch`` and reads as a request of its own.
+        """
         return cls(
             request_id=row["request_id"],
             parts=row["contextParts"],
             questions=row["questions"],
             answers=row["answers"],
             tags=tags,
+            branch=row.get("branch"),
         )
 
     def sample(
@@ -205,11 +238,14 @@ class RecordedDecision:
         harness_id: str | None,
         behavior: bool,
         policy_checksum: str | None = None,
+        sampled_from: Mapping[str, Mapping[str, float]] | None = None,
     ) -> DecisionSample:
         """The decision as a training sample, with ``chosen`` from the episode's report.
 
         Gives what :func:`~honing.backends.tank.decisions.decision_from_row` gives
-        for the ``decisions.jsonl`` row this record was made from.
+        for the ``decisions.jsonl`` row this record was made from. ``behavior``
+        keeps the answers' probabilities as behavior probabilities, or
+        ``sampled_from`` when the policy drew from a distribution of its own.
         """
         if set(chosen) != set(self.questions):
             raise ContractError(
@@ -220,6 +256,13 @@ class RecordedDecision:
             if option not in self.questions[key]["criteria"]:
                 raise ContractError(f"decision {self.request_id}: {option!r} is not an option of {key}")
         row = {"contextParts": self.parts, "questions": self.questions, "answers": self.answers, "chosen": chosen}
+        if behavior and sampled_from is not None:
+            for key, question in self.questions.items():
+                if set(sampled_from.get(key) or ()) != set(question["criteria"]):
+                    raise ContractError(
+                        f"decision {self.request_id}: the distribution drawn from omits options of {key}"
+                    )
+            row["answers"] = {key: {"probabilities": sampled_from[key]} for key in self.questions}
         return decision_from_row(
             row,
             reward=reward,
@@ -232,11 +275,153 @@ class RecordedDecision:
 
 
 @dataclass(frozen=True)
+class Override:
+    """Why the applied action differs from the selected one: ``kind`` from :data:`OVERRIDE_KINDS`, or ``None``
+    when nothing reported a reason, and then no ``detail`` either."""
+
+    kind: str | None
+    detail: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind is not None and self.kind not in OVERRIDE_KINDS:
+            raise ContractError(f"override kind {self.kind!r} is not one of {list(OVERRIDE_KINDS)}")
+        if self.kind is None and self.detail is not None:
+            raise ContractError("an override nothing reported has no detail")
+        if self.detail is not None and (not isinstance(self.detail, str) or not self.detail):
+            raise ContractError("an override's detail must be non-empty text or None")
+
+
+@dataclass(frozen=True)
+class DecisionAction:
+    """What became of one decision's selected action (#259).
+
+    ``sampled_from`` is ``"model"`` (drawn from the record's own
+    probabilities), ``"greedy"`` (the most probable option, possibly of the
+    admissible ones only), a distribution per question when the policy reshaped
+    the model's, or ``None`` when no policy drew it. ``applied`` holds the
+    applied action in the question's option space (``options``) and the game's
+    raw ``controls``, or is ``None`` when the game does not report it.
+    ``override`` is ``None`` when the applied action is the selected one. ``ack``
+    is the engine's acknowledgement, where the game gives one.
+    """
+
+    sampled_from: str | Mapping[str, Mapping[str, float]] | None
+    eligibility: str
+    eligibility_reason: str | None = None
+    applied: Mapping[str, Any] | None = None
+    override: Override | None = None
+    ack: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        self._check_eligibility()
+        self._check_sampled_from()
+        self._check_applied()
+        if self.override is not None and not isinstance(self.override, Override):
+            raise ContractError("an override must be an Override")
+        if self.ack is not None and not isinstance(self.ack, Mapping):
+            raise ContractError("an acknowledgement must be an object or None")
+
+    def _check_eligibility(self) -> None:
+        if self.eligibility not in ELIGIBILITY:
+            raise ContractError(f"eligibility {self.eligibility!r} is not one of {list(ELIGIBILITY)}")
+        if self.eligibility == "ineligible" and self.eligibility_reason is None:
+            raise ContractError("an ineligible decision gives its reason")
+        if self.eligibility == "behavior" and self.eligibility_reason is not None:
+            raise ContractError("a behavior sample gives no eligibility reason")
+        if self.eligibility_reason is not None:
+            _require_text(self.eligibility_reason, "an eligibility reason")
+
+    def _check_sampled_from(self) -> None:
+        sampled = self.sampled_from
+        if isinstance(sampled, Mapping):
+            for key, distribution in sampled.items():
+                if not isinstance(distribution, Mapping) or not distribution:
+                    raise ContractError(f"the distribution drawn from for {key} must map options to probabilities")
+                if not all(_probability(p) for p in distribution.values()):
+                    raise ContractError(f"the distribution drawn from for {key} has a probability out of [0, 1]")
+            object.__setattr__(self, "sampled_from", MappingProxyType({k: dict(v) for k, v in sampled.items()}))
+        elif sampled not in ("model", "greedy", None):
+            raise ContractError(f"sampled_from must be 'model', 'greedy', a distribution or None, got {sampled!r}")
+        # A greedy choice was not drawn from any distribution, so it is never a behavior sample; nor is a choice
+        # no policy drew.
+        if self.eligibility == "behavior" and sampled in ("greedy", None):
+            raise ContractError(f"a decision whose choice was {sampled or 'not drawn'} is not a behavior sample")
+
+    def _check_applied(self) -> None:
+        if self.applied is None:
+            return
+        options = self.applied.get("options") if isinstance(self.applied, Mapping) else None
+        controls = self.applied.get("controls") if isinstance(self.applied, Mapping) else None
+        if (
+            set(self.applied) != {"options", "controls"}
+            or not isinstance(options, Mapping)
+            or not options
+            or not all(isinstance(k, str) and isinstance(v, str) for k, v in options.items())
+            or not isinstance(controls, Mapping)
+        ):
+            raise ContractError("an applied action holds its options (question to option) and the raw controls")
+
+    def check(self, chosen: Mapping[str, str], where: str) -> None:
+        """Refuse an action that does not fit the selected action ``chosen``."""
+        if isinstance(self.sampled_from, Mapping) and set(self.sampled_from) != set(chosen):
+            raise ContractError(f"{where}: the distribution drawn from must cover the questions {sorted(chosen)}")
+        if self.applied is None:
+            if self.override is not None and self.override.kind not in _REPLACING_KINDS:
+                raise ContractError(f"{where}: an override needs the applied action")
+            return
+        options = self.applied["options"]
+        if set(options) != set(chosen):
+            raise ContractError(f"{where}: applied answers {sorted(options)}, the questions are {sorted(chosen)}")
+        if dict(options) != dict(chosen) and self.override is None:
+            raise ContractError(f"{where}: the applied action differs from the selected one, with no override")
+        if dict(options) == dict(chosen) and self.override is not None and self.override.kind not in _REPLACING_KINDS:
+            raise ContractError(f"{where}: an override of kind {self.override.kind!r} changed nothing")
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "sampled_from": _plain(self.sampled_from),
+            "applied": _plain(self.applied),
+            "override": (
+                None if self.override is None else {"kind": self.override.kind, "detail": self.override.detail}
+            ),
+            "ack": _plain(self.ack),
+            "eligibility": self.eligibility,
+            "eligibility_reason": self.eligibility_reason,
+        }
+
+    @classmethod
+    def from_json(cls, value: object) -> DecisionAction:
+        """Read back what :meth:`to_json` wrote, as a ``decisions.jsonl`` row or a report holds it."""
+        keys = {"sampled_from", "applied", "override", "ack", "eligibility", "eligibility_reason"}
+        if not isinstance(value, Mapping) or set(value) != keys:
+            raise ContractError(f"a decision's action has keys {sorted(keys)}, got {value!r}")
+        override = value["override"]
+        if override is not None and (not isinstance(override, Mapping) or set(override) != {"kind", "detail"}):
+            raise ContractError(f"an override has keys kind and detail, got {override!r}")
+        return cls(
+            sampled_from=value["sampled_from"],
+            eligibility=value["eligibility"],
+            eligibility_reason=value["eligibility_reason"],
+            applied=value["applied"],
+            override=None if override is None else Override(override["kind"], override["detail"]),
+            ack=value["ack"],
+        )
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> DecisionAction | None:
+        """A ``decisions.jsonl`` row's action, or ``None`` for a row written before rows held one."""
+        return None if row.get("action") is None else cls.from_json(row["action"])
+
+
+@dataclass(frozen=True)
 class EpisodeReport:
     """One graded episode, as its Reef report holds it.
 
     ``decisions`` are the episode's decisions in play order: each is the id of
     the record it references and the policy's choice for every question.
+    ``actions`` holds each decision's action in the same order, ``None`` where
+    it is unknown: a version 1 report, or a row written before rows held one.
+    Left empty, every decision's action is unknown.
     """
 
     episode: str
@@ -244,6 +429,7 @@ class EpisodeReport:
     feedback: str | None = None
     task: str | None = None
     decisions: tuple[tuple[str, Mapping[str, str]], ...] = field(default_factory=tuple)
+    actions: tuple[DecisionAction | None, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         _require_text(self.episode, "the episode tag")
@@ -261,7 +447,16 @@ class EpisodeReport:
             _require_text(record_id, "a referenced record id")
             if not chosen or not all(isinstance(k, str) and isinstance(v, str) for k, v in chosen.items()):
                 raise ContractError(f"episode {self.episode}: record {record_id} needs a choice per question")
+        actions = tuple(self.actions) or (None,) * len(decisions)
+        if len(actions) != len(decisions):
+            raise ContractError(f"episode {self.episode}: a report has one action per decision, or none")
+        for (record_id, chosen), action in zip(decisions, actions, strict=True):
+            if action is not None:
+                if not isinstance(action, DecisionAction):
+                    raise ContractError(f"episode {self.episode}: record {record_id}'s action is not a DecisionAction")
+                action.check(chosen, f"episode {self.episode}, record {record_id}")
         object.__setattr__(self, "decisions", decisions)
+        object.__setattr__(self, "actions", actions)
 
     @property
     def record_id(self) -> str:
@@ -281,9 +476,10 @@ class EpisodeReport:
                 "task": self.task,
                 "honing": {
                     "format": EPISODE_FORMAT,
-                    "version": FORMAT_VERSION,
+                    "version": EPISODE_VERSION,
                     "episode": self.episode,
                     "chosen": [dict(chosen) for _, chosen in self.decisions],
+                    "actions": [None if action is None else action.to_json() for action in self.actions],
                 },
             },
         }
@@ -294,23 +490,27 @@ class EpisodeReport:
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> EpisodeReport:
-        """Read back a payload :meth:`payload` wrote, as Reef returns it."""
+        """Read back a payload :meth:`payload` wrote, as Reef returns it. A version 1 report has no actions."""
         metadata = payload.get("metadata")
         if not isinstance(metadata, Mapping):
             raise ContractError(f"an {EPISODE_FORMAT} report needs metadata")
-        body = _versioned(metadata.get("honing"), EPISODE_FORMAT)
-        keys = {"format", "version", "episode", "chosen"}
+        body = _versioned(metadata.get("honing"), EPISODE_FORMAT, EPISODE_VERSIONS)
+        keys = {"format", "version", "episode", "chosen"} | ({"actions"} if body["version"] >= 2 else set())
         if set(body) != keys:
             raise ContractError(f"an {EPISODE_FORMAT} report has keys {sorted(keys)}, got {sorted(body)}")
         references, chosen = payload.get("references"), body["chosen"]
         if not isinstance(references, list) or not isinstance(chosen, list) or len(references) != len(chosen):
             raise ContractError(f"an {EPISODE_FORMAT} report has one choice per reference")
+        actions = body.get("actions", [None] * len(chosen))
+        if not isinstance(actions, list) or len(actions) != len(chosen):
+            raise ContractError(f"an {EPISODE_FORMAT} report has one action per reference")
         return cls(
             episode=body["episode"],
             score=payload.get("score"),  # type: ignore[arg-type]
             feedback=payload.get("feedback"),
             task=metadata.get("task"),
             decisions=tuple(zip(references, chosen, strict=True)),
+            actions=tuple(None if action is None else DecisionAction.from_json(action) for action in actions),
         )
 
     @classmethod
@@ -324,6 +524,7 @@ class EpisodeReport:
         task: str | None = None,
     ) -> EpisodeReport:
         """The report of an episode whose ``decisions.jsonl`` holds ``rows``, in order."""
+        rows = list(rows)
         return cls(
             episode=episode,
             score=score,
@@ -333,6 +534,7 @@ class EpisodeReport:
                 (decision_record_id(episode, row["request_id"]), {key: row["chosen"][key] for key in row["questions"]})
                 for row in rows
             ),
+            actions=tuple(DecisionAction.from_row(row) for row in rows),
         )
 
 
@@ -372,11 +574,12 @@ def _checked_tags(tags: Mapping[str, str]) -> dict[str, str]:
     return {name: tags[name] for name in TAG_NAMES if name in tags}
 
 
-def _versioned(body: object, kind: str) -> Mapping[str, Any]:
+def _versioned(body: object, kind: str, versions: tuple[int, ...]) -> Mapping[str, Any]:
     if not isinstance(body, Mapping) or body.get("format") != kind:
         raise ContractError(f"not a {kind} payload")
-    if body.get("version") != FORMAT_VERSION:
-        raise ContractError(f"{kind} version {body.get('version')!r}; this Honing reads version {FORMAT_VERSION}")
+    version = body.get("version")
+    if isinstance(version, bool) or version not in versions:
+        raise ContractError(f"{kind} version {version!r}; this Honing reads versions {list(versions)}")
     return body
 
 
@@ -409,13 +612,19 @@ def _plain(value: Any) -> Any:
 
 __all__ = [
     "DECISION_FORMAT",
+    "DECISION_VERSION",
+    "ELIGIBILITY",
     "EPISODE_FORMAT",
-    "FORMAT_VERSION",
+    "EPISODE_VERSION",
+    "EPISODE_VERSIONS",
     "MAX_BATCH_BYTES",
     "MAX_BATCH_RECORDS",
+    "OVERRIDE_KINDS",
     "TAG_HEADER_PREFIX",
     "TAG_NAMES",
+    "DecisionAction",
     "EpisodeReport",
+    "Override",
     "RecordedDecision",
     "batches",
     "decision_record_id",

@@ -105,9 +105,22 @@ test("with enough branches a plans-v1 decision is one request with the sequentia
         "weapon_choice",
         "weapon_context",
         "constraints",
-        "honing_results",
     ])
         assert.deepEqual(together[key], sequential[key], key);
+    // The same calls, but the kept weapon answer came from a branch, and its call names it as the server records it.
+    const unbranched = (calls) => calls.map(({ branch: _, ...call }) => call);
+    assert.deepEqual(
+        unbranched(together.honing_results),
+        unbranched(sequential.honing_results),
+    );
+    assert.deepEqual(
+        together.honing_results.map((call) => call.branch),
+        [null, ids[2]],
+    );
+    assert.deepEqual(
+        sequential.honing_results.map((call) => call.branch),
+        [null, null],
+    );
     assert.equal(together.controls.fire, sequential.controls.fire);
     assert.equal(together.structured_requests, 1);
     assert.equal(sequential.structured_requests, 2);
