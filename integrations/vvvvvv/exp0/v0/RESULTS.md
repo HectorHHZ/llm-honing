@@ -1,20 +1,28 @@
 # VVVVVV Exp 0 v0 results
 
-**The diagnosis has not run yet.** Pending: the Codex CLI subscription used for the diagnosis answered the first call of 2026-11-26 01:12 PST, a development check outside the scored set, with "You've hit your usage limit ... try again at Nov 28th, 2026 11:57 PM"; no scored diagnosis call has been made. The inputs, probes, prompts and settings are frozen, and `release_v0.py resume` runs the 80 primary calls, the 40 variant calls and everything after them. The Hugging Face release (`vvvvvv/v0/` in `honinglab/exp0-data`) and the #174 receipt follow after the Codex run. [Protocol](PROTOCOL.md) · [Dataset card](DATASET.md)
+Codex `gpt-6.2-sol` evaluated the same 40 native episodes in both modes through `codex-cli 0.172.0`. Each diagnosis used a fresh, tool-disabled session. The provider's immutable model revision and per-call dollar charges were unavailable. The two modes used 40 and 40 attempts for 40 episodes each (a second attempt only after an invalid reply); failed CLI attempts are kept in each mode's `attempts.json`. [Protocol](PROTOCOL.md) · [Dataset card](DATASET.md)
 
 | Metric | Read | Probe |
 | --- | ---: | ---: |
-| Correct on verified interventions | pending | pending |
-| Macro-F1 on verified interventions | pending | pending |
-| False positives on no-injection controls (any asserted component) | pending | pending |
+| Correct on verified interventions | 20/30 | 30/30 |
+| Macro-F1 on verified interventions | 0.667 | 1.000 |
+| Abstentions on verified interventions | 10/30 | 0/30 |
+| Invalid replies on verified interventions | 0/30 | 0/30 |
+| False positives on no-injection controls (any asserted component) | 0/10 | 10/10 |
+| Reported input tokens | 697,320 | 738,498 |
+| Reported output tokens | 3,929 | 4,396 |
 
-Per-class results, confusion matrices and calibration: pending (no scored call yet).
+`read` — harness: 10/10 correct; weights: 0/10 correct, 10 uncertain; controller: 10/10 correct. Controls: 10 uncertain.
 
-Baselines that need no diagnosis (balanced 10/10/10 verified cases): uniform random accuracy 0.333, majority 0.333, each constant component 0.333 accuracy with 10/10 control false positives. The paired probe-minus-read difference is pending.
+`probe` — harness: 10/10 correct; weights: 10/10 correct; controller: 10/10 correct. Controls: 10 weights.
+
+A control false positive is any component asserted on a no-injection episode (#185: an asserted component fault without supporting audit evidence).
+
+The paired accuracy difference (probe minus read) on the 30 verified cases was +33.3 percentage points; the descriptive 95% bootstrap interval spans +33.3 to +33.3 percentage points over 10 units (reset groups) and +0.0 to +100.0 percentage points over 3 units (fault instances, one per component). The groups are policy seeds of one layout, so these intervals describe this sample only. Baselines on the verified cases: uniform random accuracy 0.333 (macro-F1 0.333), majority 0.333, each constant component 0.333 accuracy with 10/10 control false positives.
 
 ## Pre-registered probe variant (reported separately)
 
-Pending, for the same reason; it runs after the 80 primary calls.
+`probe` mode once more on the same 40 episodes with `diagnosis_prompt_probe_variant.txt` (the primary prompt plus one sentence: the reference-versus-alternate difference is not evidence by itself; only a logged probability that fails to match the reference replay and matches the alternate is). Scored with the same `score.py` against the same `read` replies: 30/30 correct, macro-F1 1.000, 0/30 abstentions, 0/10 control false positives; paired variant minus read +33.3 percentage points. `probe-variant` — harness: 10/10 correct; weights: 10/10 correct; controller: 10/10 correct. Controls: 10 uncertain. This variant was pre-registered before any call; it is not the primary endpoint.
 
 ## Probe identity and weight probes (no diagnosis model involved)
 

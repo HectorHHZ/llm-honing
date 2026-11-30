@@ -58,10 +58,11 @@ driver and the collection's release documents. It uses the shared tooling in
 The collection is complete and checked locally: 40 formal attempts, none excluded, ten per condition (no injection,
 harness, weights, controller) from ten reset groups; every attempt valid, all 1,291 logged requests re-rendered byte
 for byte, all 40 attempts identical under native replay, and the label-isolation check of the diagnosis inputs
-passed. The diagnosis has not run: the Codex CLI subscription used for the diagnosis hit its usage limit on
-2026-11-26 (the CLI's message: "try again at Nov 28th, 2026 11:57 PM"), and no scored call has been made. The
-results, the Hugging Face release (`hollow-knight-forestdango/v0/` in `honinglab/exp0-data`) and the #174 receipt
-follow after the Codex run. [`RUNBOOK.md`](exp0/v0/RUNBOOK.md) gives the one command that resumes the chain.
+passed. The diagnosis has run: Codex `gpt-6.2-sol` was correct on 10/30 verified interventions in `read` mode and on
+20/30 in `probe` mode, with 0/10 and 10/10 false positives on the no-injection controls
+([`RESULTS.md`](exp0/v0/RESULTS.md)). The release is `hollow-knight-forestdango/v0/` in `honinglab/exp0-data` at
+revision `00c7d0a48d3c621a82ed5d434f9eb468f18e53a1`, and
+[its receipt](https://github.com/HectorHHZ/llm-honing/issues/174#issuecomment-7266834956) is on #174.
 
 | Path | What it does |
 | --- | --- |

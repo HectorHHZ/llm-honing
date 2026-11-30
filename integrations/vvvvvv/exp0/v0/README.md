@@ -8,10 +8,11 @@ harness, changed weights, a changed controller, and no change. The dataset id is
 
 The collection is complete and checked locally: 40 formal attempts, none excluded; every attempt valid, all 5,671
 logged requests re-rendered byte for byte, all 40 attempts reproduced under native replay, and the integration's
-receiver accepted every executed reply. The diagnosis has not run: the Codex CLI subscription used for the
-diagnosis hit its usage limit on 2026-11-26 (the CLI's message: "try again at Nov 28th, 2026 11:57 PM"), and no
-scored call has been made. The results, the Hugging Face release and the #174 receipt follow after the Codex run.
-[`RUNBOOK.md`](RUNBOOK.md) gives the one command that resumes the chain.
+receiver accepted every executed reply. The diagnosis has run: Codex `gpt-6.2-sol` was correct on 20/30 verified
+interventions in `read` mode and on 30/30 in `probe` mode, with 0/10 and 10/10 false positives on the no-injection
+controls ([`RESULTS.md`](RESULTS.md)). The release is `vvvvvv/v0/` in `honinglab/exp0-data` at revision
+`7e65bf7ad25aca34e60623d620b96aaab9d6bd9d`, and
+[its receipt](https://github.com/HectorHHZ/llm-honing/issues/174#issuecomment-7266835377) is on #174.
 
 The decision request is the merged integration's own `run.request_for` (rule text, the full bridge observation, six
 raw inputs held 15 native ticks each), and the controller is its `NativeClient` and bridge. The game is the
