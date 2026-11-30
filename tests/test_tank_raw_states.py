@@ -9,15 +9,30 @@ import math
 import shutil
 import subprocess
 import sys
+import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from honing.backends.jev.server import DecisionServer
 from honing.backends.tank import seed_harness
-from honing.backends.tank.raw_states import TankRawStates, harness_files, read_labels, read_states, state_at
+from honing.backends.tank.harness import read_harness
+from honing.backends.tank.raw_states import (
+    TankRawStates,
+    TankRenderer,
+    harness_files,
+    read_labels,
+    read_states,
+    state_at,
+    teacher_target,
+)
+from honing.backends.tank.runner import TankEpisodeRunner
 from honing.backends.tank.traces import load_run
 from honing.core import ContractError, HarnessFile, HarnessSpec
+from honing.harness.probe import SettingsVariant, decide_request
+from tests.fakes.tank import ForecastModel
 
 REPO = Path(__file__).resolve().parents[1]
 INTEGRATION = REPO / "integrations/tank-war"
@@ -262,3 +277,153 @@ def test_labels_written_elsewhere_leave_the_run_unchanged(run: Path, tmp_path: P
     assert header["source"] == "planner-teacher" and len(labels) == summary["rows"]
     with pytest.raises(ContractError, match="Label the run first"):
         read_labels(run)
+
+
+def _without_assist(spec: HarnessSpec) -> HarnessSpec:
+    """``spec`` with dodge assistance off, which takes the assist fields out of the state, like #171's fault."""
+    controller = json.loads(spec.files[0][1].content)
+    return HarnessSpec(
+        agent=spec.agent,
+        files=(
+            (spec.files[0][0], HarnessFile("settings", json.dumps({**controller, "assistEnabled": False}))),
+            spec.files[1],
+        ),
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(NODE is None, reason="needs Node 22")
+def test_a_probe_renders_each_decision_again_from_its_raw_state(run: Path) -> None:
+    traces = load_run(run)
+    tool = TankRawStates(INTEGRATION)
+
+    # Under the harness the round was played with, every decision gets the request it logged.
+    logged = TankRenderer(tool, seed_harness(INTEGRATION), {run.name: run}).render(traces)
+    assert logged == [decide_request(trace) for trace in traces]
+
+    # Without assistance the same states render without the assist fields, and ask the same questions.
+    variant = SettingsVariant(
+        "no assist", TankRenderer(tool, _without_assist(seed_harness(INTEGRATION)), {run.name: run})
+    )
+    changed = variant.requests(traces)
+    assert [request["questions"] for request in changed] == [request["questions"] for request in logged]
+    assert sum(request != original for request, original in zip(changed, logged, strict=True)) > len(traces) // 2
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(NODE is None, reason="needs Node 22")
+def test_a_probe_renders_nothing_without_a_raw_state_or_its_run(run: Path) -> None:
+    traces = load_run(run)
+    renderer = TankRenderer(TankRawStates(INTEGRATION), seed_harness(INTEGRATION), {run.name: run})
+
+    with pytest.raises(ContractError, match="logged no raw state"):
+        renderer.render([replace(traces[0], state_ref=None)])
+    with pytest.raises(ContractError, match="no run directory"):
+        TankRenderer(TankRawStates(INTEGRATION), seed_harness(INTEGRATION), {}).render(traces[:1])
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(NODE is None, reason="needs Node 22")
+def test_the_teacher_target_is_each_rows_label(run: Path) -> None:
+    TankRawStates(INTEGRATION).label([run])
+    _, labels = read_labels(run)
+    target = teacher_target({run.name: run})
+
+    assert [{key: target(trace, key) for key, _ in trace.decision.questions} for trace in load_run(run)] == [
+        line["labels"] for line in labels
+    ]
+    lines = (run / "labels.jsonl").read_text().splitlines()
+    (run / "labels.jsonl").write_text("\n".join(lines[:-1]) + "\n")
+    with pytest.raises(ContractError, match="does not label the rows"):
+        teacher_target({run.name: run})
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(NODE is None, reason="needs Node 22")
+def test_the_probe_command_line_renders_under_a_harness_and_aims_at_the_teacher(run: Path, tmp_path: Path) -> None:
+    TankRawStates(INTEGRATION).label([run])
+    TankEpisodeRunner.write_harness(_without_assist(seed_harness(INTEGRATION)), tmp_path / "no-assist")
+    assert read_harness(tmp_path / "no-assist") == _without_assist(seed_harness(INTEGRATION))
+    server = DecisionServer(("127.0.0.1", 0), ForecastModel(0.7, "a" * 64))
+    thread = threading.Thread(target=server.serve, daemon=True)
+    thread.start()
+    try:
+        # The stand-in did not play this round, so the identity check is skipped: this checks the wiring.
+        process = subprocess.run(
+            [
+                sys.executable,
+                str(REPO / "scripts/system2/probe.py"),
+                str(run),
+                "--server",
+                server.url,
+                "--policy-checksum",
+                "a" * 64,
+                "--no-identity",
+                "--harness",
+                str(tmp_path / "no-assist"),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        server.stop()
+        thread.join()
+        server.server_close()
+    assert process.returncode == 0, process.stderr
+    summary = json.loads(process.stdout)
+    rows = [json.loads(line) for line in (run / "decisions.jsonl").read_text().splitlines()]
+    assert summary["kind"] == "settings" and summary["target"] == "teacher"
+    assert summary["summary"]["rows"] == sum(len(row["questions"]) for row in rows)
+
+
+class _Tool:
+    """A stand-in for TankRawStates.render: each state renders its logged rows, with the harness's name in them."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows, self.calls = rows, 0
+
+    def render(self, observed: list[dict[str, Any]], harness: HarnessSpec) -> list[list[dict[str, Any]]]:
+        self.calls += 1
+        return [
+            [
+                {"id": r["request_id"], "parts": {"note": [harness.agent]}, "questions": r["questions"]}
+                for r in self.rows
+                if r["decision"] == state["decision"]
+            ]
+            for state in observed
+        ]
+
+
+@pytest.mark.unit
+def test_a_renderer_renders_each_state_once_and_gives_each_trace_its_questions(run: Path) -> None:
+    traces = load_run(run)
+    rows = [json.loads(line) for line in (run / "decisions.jsonl").read_text().splitlines()]
+    tool = _Tool(rows)
+    renderer = TankRenderer(tool, HarnessSpec(agent="probe", files=()), {run.name: run})  # type: ignore[arg-type]
+
+    requests = renderer.render(traces)
+
+    assert tool.calls == 1
+    assert [r["questions"] for r in requests] == [row["questions"] for row in rows]
+    assert all(r["parts"] == {"note": ["probe"]} for r in requests)
+    tool.rows = [row for row in rows if "weapon" not in row["questions"]]
+    with pytest.raises(ContractError, match="rendered 0 requests"):
+        renderer.render([t for t in traces if dict(t.decision.questions).get("weapon")][:1])
+
+
+@pytest.mark.unit
+def test_a_teacher_target_reads_each_rows_label(run: Path) -> None:
+    rows = [json.loads(line) for line in (run / "decisions.jsonl").read_text().splitlines()]
+    labels = [{key: next(iter(row["questions"][key]["criteria"])) for key in row["questions"]} for row in rows]
+    header = {"format": "tank-labels", "source": "planner-teacher"}
+    lines = [header] + [
+        {"request_id": row["request_id"], "labels": label} for row, label in zip(rows, labels, strict=True)
+    ]
+    (run / "labels.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    target = teacher_target({run.name: run})
+
+    assert [{key: target(t, key) for key, _ in t.decision.questions} for t in load_run(run)] == labels
+    with pytest.raises(ContractError, match="no labelled run"):
+        teacher_target({})(load_run(run)[0], "motion")
