@@ -101,33 +101,48 @@ def checked_answers(questions: Mapping[str, Any], raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict) or set(raw) != set(questions):
         raise ValueError("djev must answer exactly the requested questions")
     for key, question in questions.items():
-        answer, kind = raw[key], question["type"]
-        if not isinstance(answer, dict) or answer.get("type") != kind:
-            raise ValueError("djev answer has the wrong question type")
-        if kind == "noul":
-            if not _probability(answer.get("noul")):
-                raise ValueError("Invalid djev noul probability")
-            continue
-        keys = list(question["criteria"]) if kind == "choice" else [str(i) for i in range(len(question["criteria"]))]
-        probs = answer.get("probabilities")
-        if not isinstance(probs, dict) or set(probs) != set(keys) or not all(_probability(p) for p in probs.values()):
-            raise ValueError("djev probabilities must cover exactly the offered alternatives")
-        if abs(math.fsum(probs.values()) - 1) > 1e-5:
-            raise ValueError("djev probabilities do not sum to one")
-        if not _probability(answer.get("confidence")) or abs(answer["confidence"] - max(probs.values())) > 1e-5:
-            raise ValueError("djev confidence differs from the highest probability")
-        if kind == "choice":
-            choice = answer.get("choice")
-            if choice not in keys or probs[choice] < max(probs.values()):
-                raise ValueError("djev choice must be an offered probability maximum")
-        else:
-            expected = sum(i * probs[str(i)] for i in range(len(keys)))
-            if answer.get("legend") != dict(zip(keys, question["criteria"], strict=True)):
-                raise ValueError("djev score legend differs from the offered levels")
-            score: Any = answer.get("score")
-            if type(score) not in (int, float) or not math.isfinite(score) or abs(score - expected) > 1e-5:
-                raise ValueError("djev score differs from its probability expectation")
+        _check_answer(question, raw[key])
     return raw
+
+
+def _check_answer(question: Mapping[str, Any], answer: Any) -> None:
+    kind = question["type"]
+    if not isinstance(answer, dict) or answer.get("type") != kind:
+        raise ValueError("djev answer has the wrong question type")
+    if kind == "noul":
+        if not _probability(answer.get("noul")):
+            raise ValueError("Invalid djev noul probability")
+        return
+    keys = list(question["criteria"]) if kind == "choice" else [str(i) for i in range(len(question["criteria"]))]
+    probs = _probabilities(answer, keys)
+    if kind == "choice":
+        choice = answer.get("choice")
+        if choice not in keys or probs[choice] < max(probs.values()):
+            raise ValueError("djev choice must be an offered probability maximum")
+    else:
+        _check_score(answer, keys, question["criteria"], probs)
+
+
+def _probabilities(answer: Mapping[str, Any], keys: list[str]) -> dict[str, Any]:
+    """The answer's probabilities: one per offered key, summing to one, the highest one its confidence."""
+    probs = answer.get("probabilities")
+    if not isinstance(probs, dict) or set(probs) != set(keys) or not all(_probability(p) for p in probs.values()):
+        raise ValueError("djev probabilities must cover exactly the offered alternatives")
+    if abs(math.fsum(probs.values()) - 1) > 1e-5:
+        raise ValueError("djev probabilities do not sum to one")
+    if not _probability(answer.get("confidence")) or abs(answer["confidence"] - max(probs.values())) > 1e-5:
+        raise ValueError("djev confidence differs from the highest probability")
+    return probs
+
+
+def _check_score(answer: Mapping[str, Any], keys: list[str], levels: Any, probs: Mapping[str, Any]) -> None:
+    """A score answer names the offered levels and scores the expected level under its probabilities."""
+    expected = sum(i * probs[str(i)] for i in range(len(keys)))
+    if answer.get("legend") != dict(zip(keys, levels, strict=True)):
+        raise ValueError("djev score legend differs from the offered levels")
+    score: Any = answer.get("score")
+    if type(score) not in (int, float) or not math.isfinite(score) or abs(score - expected) > 1e-5:
+        raise ValueError("djev score differs from its probability expectation")
 
 
 class DjevDecisionModel:

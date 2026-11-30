@@ -141,7 +141,6 @@ max-statements = 50
 # line goes when that function is split.
 "integrations/**/*.py" = ["C90", "PLR0912", "PLR0915"]
 "tests/**/*.py" = ["C90", "PLR0912", "PLR0915"]
-"honing/backends/jev/djev.py" = ["C90", "PLR0912", "PLR0915"]
 "honing/backends/jev/server.py" = ["C90", "PLR0912", "PLR0915"]
 "honing/backends/slime/agent_runner.py" = ["C90", "PLR0912", "PLR0915"]
 "honing/backends/slime/agent_worker.py" = ["C90", "PLR0912", "PLR0915"]
