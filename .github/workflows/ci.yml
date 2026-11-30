@@ -68,7 +68,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     # Runner speed varies about 2x: one Python version's job has taken 5 to 15 minutes.
-    # 3.11 also plays the tank dry run.
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -97,8 +96,9 @@ jobs:
           python -m pip install numpy safetensors
       - name: Test
         env:
-          # The tank dry run takes minutes, and the e2e job plays its config on 3.12, so only 3.11 plays it here.
-          HONING_SKIP_TANK_DRY_RUN: ${{ matrix.python-version != '3.11' && '1' || '' }}
+          # The e2e job runs the tank dry run test. Under coverage it took 9 minutes, and 3.11, which ran it here,
+          # hit the 25 minute timeout.
+          HONING_SKIP_TANK_DRY_RUN: "1"
         run: python -m pytest -m "not gpu" --cov --cov-report=term-missing --cov-report=xml
       - name: Changed lines are tested
         # Tests must cover 80 percent of the Python lines a pull request changes (CONTRIBUTING.md, Tests).
@@ -370,7 +370,7 @@ jobs:
         # The gepa extra is for the tank campaign, whose harness moves run GEPA.
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[gepa]"
+          python -m pip install -e ".[dev,gepa]"
       - name: All planes end to end (every plane in one campaign, a reference harness runner and agent process)
         run: |
           python scripts/e2e/honing_pipeline.py --config configs/e2e/all_planes.json --work-dir "$RUNNER_TEMP/all-planes"
@@ -390,10 +390,10 @@ jobs:
           python scripts/e2e/ra2_campaign.py --config configs/e2e/ra2_dry_run.json --work-dir "$RUNNER_TEMP/campaign"
           python scripts/e2e/check_campaign.py "$RUNNER_TEMP/campaign" --expect harness="rolled back" --expect train=published
       - name: Tank campaign end to end (real rounds against the planner, GEPA, teacher sft, grpo rollouts)
-        run: |
-          python scripts/e2e/tank_campaign.py --config configs/e2e/tank_dry_run.json --work-dir "$RUNNER_TEMP/tank-campaign"
-          python scripts/e2e/check_campaign.py "$RUNNER_TEMP/tank-campaign" \
-            --expect harness=published --expect train="rolled back" --expect train="rolled back"
+        # The test plays configs/e2e/tank_dry_run.json and checks every move, its metrics and its costs.
+        env:
+          HONING_REQUIRE_NODE: "1"
+        run: python -m pytest tests/test_tank_e2e.py -k test_the_dry_run_publishes_the_gepa_harness
       - name: Tank levers end to end (GEPA and Meta-Harness, teacher sft and a direction edit, in one campaign)
         run: |
           python scripts/e2e/tank_campaign.py --config configs/e2e/tank_levers_dry_run.json --work-dir "$RUNNER_TEMP/tank-levers"
