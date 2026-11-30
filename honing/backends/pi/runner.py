@@ -15,7 +15,6 @@ import os
 import shutil
 import signal
 import uuid
-import weakref
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Literal
@@ -36,6 +35,7 @@ from honing.core import (
     require,
 )
 from honing.harness.endpoints import resolve_endpoint
+from honing.harness.processes import Slots
 
 TIMED_OUT = -9
 # How long a worker asked to stop may take to abort its session, which stops the agent's shell commands.
@@ -142,12 +142,8 @@ class PiEpisodeRunner:
         for name in self._inherit:
             require(bool(name) and "=" not in name, f"inherit_environment names variables, got {name!r}")
         self._model_settings = dict(model_settings or {})
-        self._concurrency = concurrency
         self._timeout = timeout_seconds
-        # One semaphore per event loop: a campaign runs each gate in its own asyncio.run.
-        self._slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-            weakref.WeakKeyDictionary()
-        )
+        self._slots = Slots(concurrency)
 
     def check_spec(self, spec: HarnessSpec) -> AgentPlan:
         """Resolves a harness against the runner's tool policy, before any episode runs.
@@ -191,8 +187,7 @@ class PiEpisodeRunner:
         except CampaignRuleError as refusal:
             return self._refused(spec, task, policy, refusal)
         access = self._access(policy, await resolve_endpoint(self._endpoints, policy))
-        slots = self._slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(self._concurrency))
-        async with slots:
+        async with self._slots():
             # Off the event loop: copying a mount can take a while, and other episodes are running.
             root = await asyncio.to_thread(self._prepare, spec, task, plan, access)
             exit_code = await self._start(root, self._worker_environment(root, access.get("api_key_env")))

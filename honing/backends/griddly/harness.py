@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from honing.core import CampaignRuleError, HarnessFile, HarnessSpec
+from honing.harness import files
 
 AGENT = "griddly_decision"
 CONTROLLER_PATH = "griddly/controller.json"
@@ -78,25 +79,13 @@ def parse_harness(spec: HarnessSpec) -> GriddlyHarness:
 
 
 def write_harness(spec: HarnessSpec, directory: Path) -> None:
+    """Check ``spec``, then write it into the new ``directory``."""
     parse_harness(spec)
-    directory.mkdir(parents=True, exist_ok=False)
-    for path, file in spec.files:
-        target = directory / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(file.content, encoding="utf-8")
-    (directory / "index.json").write_text(
-        json.dumps([{"path": p, "kind": f.kind} for p, f in spec.files]), encoding="utf-8"
-    )
+    files.write_harness(spec, directory)
 
 
 def load_harness(directory: Path) -> HarnessSpec:
-    files = []
-    for entry in json.loads((directory / "index.json").read_text(encoding="utf-8")):
-        path = entry["path"]
-        target = (directory / path).resolve()
-        if not target.is_relative_to(directory.resolve()):
-            raise CampaignRuleError("harness_readable", "harness path leaves its directory")
-        files.append((path, HarnessFile(entry["kind"], target.read_text(encoding="utf-8"))))
-    spec = HarnessSpec(AGENT, tuple(files))
+    """The harness the runner wrote into ``directory``, checked."""
+    spec = files.read_harness(directory, AGENT)
     parse_harness(spec)
     return spec

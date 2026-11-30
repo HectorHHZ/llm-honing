@@ -21,12 +21,12 @@ import json
 import os
 import shutil
 import uuid
-import weakref
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from honing.core import ContractError, EpisodeOutcome, HarnessSpec, PolicyEndpoints, PolicyRef, RunnerSupport, Task
 from honing.harness.endpoints import resolve_endpoint
+from honing.harness.processes import Slots
 
 TIMED_OUT = -9
 # What every agent process gets from the runner's own environment; anything
@@ -77,11 +77,8 @@ class WorkspaceEpisodeRunner:
         self._environment = dict(environment or {})
         self._forward = (*BASE_ENVIRONMENT, *forward_environment)
         self._seed_workspace = seed_workspace
-        self._concurrency = concurrency
         self._timeout = timeout_seconds
-        self._slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-            weakref.WeakKeyDictionary()
-        )
+        self._slots = Slots(concurrency)
 
     def _prepare(self, spec: HarnessSpec, task: Task) -> Path:
         if spec.agent not in self.support.agents:
@@ -122,9 +119,7 @@ class WorkspaceEpisodeRunner:
             "HONING_POLICY_CHECKSUM": policy.checkpoint.checksum,
             "HONING_WORKSPACE": str(workspace),
         }
-        # One semaphore per event loop: a campaign runs each gate in its own asyncio.run.
-        slots = self._slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(self._concurrency))
-        async with slots:
+        async with self._slots():
             with (workspace / "agent.log").open("wb") as log:
                 process = await asyncio.create_subprocess_exec(
                     *self._command, cwd=workspace, env=env, stdout=log, stderr=asyncio.subprocess.STDOUT

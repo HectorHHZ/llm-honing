@@ -19,7 +19,6 @@ import shutil
 import signal
 import sys
 import uuid
-import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +42,7 @@ from honing.core import (
     require,
 )
 from honing.harness.endpoints import resolve_endpoint
+from honing.harness.processes import Slots
 
 TIMED_OUT = -9
 REFUSED = 2
@@ -228,15 +228,11 @@ class OpenHandsEpisodeRunner:
         self._inherit = frozenset(inherit_environment)
         for name in self._inherit:
             require(bool(name) and "=" not in name, f"inherit_environment names variables, got {name!r}")
-        self._concurrency = concurrency
         self._timeout = timeout_seconds
         self._max_iterations = max_iterations
         self._llm_timeout = llm_timeout_seconds
         self._limits = {"max_budget_usd": max_budget_usd, "llm_timeout_seconds": llm_timeout_seconds}
-        # One semaphore per event loop: a campaign runs each gate in its own asyncio.run.
-        self._slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-            weakref.WeakKeyDictionary()
-        )
+        self._slots = Slots(concurrency)
 
     def check_spec(self, spec: HarnessSpec) -> AgentPlan:
         """Resolves a harness against the runner's tool policy, before any episode runs.
@@ -281,8 +277,7 @@ class OpenHandsEpisodeRunner:
         except CampaignRuleError as refusal:
             return self._refused(spec, task, policy, refusal)
         access = self._access(policy, await resolve_endpoint(self._endpoints, policy))
-        slots = self._slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(self._concurrency))
-        async with slots:
+        async with self._slots():
             with contextlib.ExitStack() as proxies:
                 access = self._key_on_host(access, proxies)
                 # Off the event loop: copying a mount can take a while, and other episodes are running.
