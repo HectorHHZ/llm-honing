@@ -49,19 +49,9 @@ def _same(left: object, right: object) -> bool:
     return left == right
 
 
-def cost_problems(summary: dict, records: list[dict], steps: list[dict]) -> list[str]:
-    """The cost checks: every move's record has one, the summary reports it, and the costs add up."""
-    moves = [s for s in steps if s["result"] in MOVE_RESULTS]
-    costed = [r for r in records[1:] if r["op"] in ("publish", "reject", "skip")]
-    if not any("cost" in r for r in records) and "cost_total" not in summary:
-        return []  # written before costs were recorded
+def _total_cost(costed: list[dict], moves: list[dict]) -> tuple[dict[str, object], list[str]]:
+    """The moves' costs summed, and each move whose summary step reports a cost other than its record's."""
     found = []
-    missing = [i + 1 for i, r in enumerate(costed) if "cost" not in r]
-    if missing:
-        found.append(f"move records {missing} carry no cost")
-        return found
-    if len(costed) != len(moves):
-        return [f"the chain has {len(costed)} move records for {len(moves)} moves"]
     total: dict[str, object] = {"episodes": dict.fromkeys(PURPOSES, 0), **dict.fromkeys(COST_FIELDS, 0)}
     for index, (record, step) in enumerate(zip(costed, moves, strict=True), start=1):
         cost = record["cost"]
@@ -72,6 +62,39 @@ def cost_problems(summary: dict, records: list[dict], steps: list[dict]) -> list
             episodes[purpose] = episodes.get(purpose, 0) + count  # type: ignore[union-attr]
         for name in COST_FIELDS:
             total[name] = _plus(total[name], cost[name])  # type: ignore[arg-type]
+    return total, found
+
+
+def budget_problems(budget: dict, total: dict[str, object]) -> list[str]:
+    """The budget reports what the moves spent in its unit, and stopped the run only at its limit."""
+    found = []
+    spent = total["usd" if budget["unit"] == "usd" else "wall_seconds"]
+    if not _same(budget["spent"], spent):
+        found.append(f"the budget reports {budget['spent']} spent, but the moves cost {spent} {budget['unit']}")
+    stopped = budget["stopped"]
+    if stopped == "limit":
+        if spent is None or spent < budget["limit"]:  # type: ignore[operator]
+            found.append(f"the budget stopped the run at {spent} of {budget['limit']} {budget['unit']}")
+    elif stopped == "unknown_cost":
+        # Recorded and consistent, but a run whose spend cannot be priced has not kept to its budget.
+        found.append(f"the run stopped because its spend could not be priced: {budget['reason']}")
+    elif stopped is not None:
+        found.append(f"the budget reports an unknown stop {stopped!r}")
+    return found
+
+
+def cost_problems(summary: dict, records: list[dict], steps: list[dict]) -> list[str]:
+    """The cost checks: every move's record has one, the summary reports it, and the costs add up."""
+    moves = [s for s in steps if s["result"] in MOVE_RESULTS]
+    costed = [r for r in records[1:] if r["op"] in ("publish", "reject", "skip")]
+    if not any("cost" in r for r in records) and "cost_total" not in summary:
+        return []  # written before costs were recorded
+    missing = [i + 1 for i, r in enumerate(costed) if "cost" not in r]
+    if missing:
+        return [f"move records {missing} carry no cost"]
+    if len(costed) != len(moves):
+        return [f"the chain has {len(costed)} move records for {len(moves)} moves"]
+    total, found = _total_cost(costed, moves)
     reported = summary.get("cost_total")
     if not isinstance(reported, dict):
         return [*found, "summary.json has no cost_total"]
@@ -80,29 +103,14 @@ def cost_problems(summary: dict, records: list[dict], steps: list[dict]) -> list
         for name in ("episodes", *COST_FIELDS)
         if not _same(total[name], reported.get(name))
     )
-    budget = summary.get("budget")
-    if budget:
-        spent = total["usd" if budget["unit"] == "usd" else "wall_seconds"]
-        if not _same(budget["spent"], spent):
-            found.append(f"the budget reports {budget['spent']} spent, but the moves cost {spent} {budget['unit']}")
-        stopped = budget["stopped"]
-        if stopped == "limit":
-            if spent is None or spent < budget["limit"]:  # type: ignore[operator]
-                found.append(f"the budget stopped the run at {spent} of {budget['limit']} {budget['unit']}")
-        elif stopped == "unknown_cost":
-            # Recorded and consistent, but a run whose spend cannot be priced has not kept to its budget.
-            found.append(f"the run stopped because its spend could not be priced: {budget['reason']}")
-        elif stopped is not None:
-            found.append(f"the budget reports an unknown stop {stopped!r}")
+    if summary.get("budget"):
+        found += budget_problems(summary["budget"], total)
     return found
 
 
-def problems(work: Path, expected: list[tuple[str, str]]) -> list[str]:
-    found: list[str] = []
-    summary = json.loads((work / "summary.json").read_text())
-    steps = summary["steps"]
-    if not steps:
-        found.append("the campaign ran no steps")
+def step_problems(steps: list[dict], expected: list[tuple[str, str]]) -> list[str]:
+    """Every step has a known result, a published one has a release, and they are the expected ones."""
+    found = [] if steps else ["the campaign ran no steps"]
     for index, step in enumerate(steps):
         if step["result"] not in RESULTS:
             found.append(f"step {index + 1} ({step['move']}) has result {step['result']!r}")
@@ -110,9 +118,12 @@ def problems(work: Path, expected: list[tuple[str, str]]) -> list[str]:
             found.append(f"step {index + 1} was published without a release id")
     if expected and [(s["move"], s["result"]) for s in steps] != expected:
         found.append(f"expected steps {expected}, got {[(s['move'], s['result']) for s in steps]}")
+    return found
 
-    records = [json.loads(line) for line in (work / "releases/commits.jsonl").read_text().splitlines() if line]
-    gated = [s for s in steps if s["result"] in ("published", "rolled back")]
+
+def chain_problems(summary: dict, records: list[dict], steps: list[dict]) -> list[str]:
+    """The chain has one record per step after the initial release, and its head is the last one moved to."""
+    found = []
     if len(records) != 1 + len(steps):
         found.append(f"the release chain has {len(records)} records for 1 initial release and {len(steps)} steps")
     # A restored rollback step names the release it made the head again.
@@ -120,10 +131,14 @@ def problems(work: Path, expected: list[tuple[str, str]]) -> list[str]:
     head = moved[-1] if moved else "r0000"
     if summary["head"] != head:
         found.append(f"the head is {summary['head']}, but the last published or restored release is {head}")
+    return found
 
+
+def workspace_problems(steps: list[dict]) -> list[str]:
+    """Every gated episode a step lists left a run directory with a result.json."""
+    found = []
+    gated = [s for s in steps if s["result"] in ("published", "rolled back") and "workspaces" in s]
     for index, step in enumerate(gated):
-        if "workspaces" not in step:
-            continue
         workspaces = step["workspaces"]
         if len(workspaces) != step["episodes"]:
             found.append(
@@ -134,7 +149,12 @@ def problems(work: Path, expected: list[tuple[str, str]]) -> list[str]:
             found.append(
                 f"step {index + 1} ({step['move']}) has {len(missing)} episodes without a result: {missing[:3]}"
             )
+    return found
 
+
+def seed_problems(records: list[dict]) -> list[str]:
+    """No gate that records its seeds shares one with an earlier gate."""
+    found = []
     played: list[tuple[int, int]] = []
     for record in records:
         metrics = (record.get("decision") or {}).get("metrics", {})
@@ -144,8 +164,20 @@ def problems(work: Path, expected: list[tuple[str, str]]) -> list[str]:
             if shared:
                 found.append(f"a gate played seeds {first}-{last}, which overlap an earlier gate's {shared[0]}")
             played.append((first, last))
-    found += cost_problems(summary, records, steps)
     return found
+
+
+def problems(work: Path, expected: list[tuple[str, str]]) -> list[str]:
+    summary = json.loads((work / "summary.json").read_text())
+    steps = summary["steps"]
+    records = [json.loads(line) for line in (work / "releases/commits.jsonl").read_text().splitlines() if line]
+    return [
+        *step_problems(steps, expected),
+        *chain_problems(summary, records, steps),
+        *workspace_problems(steps),
+        *seed_problems(records),
+        *cost_problems(summary, records, steps),
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:

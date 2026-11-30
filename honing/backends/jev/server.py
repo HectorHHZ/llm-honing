@@ -427,21 +427,7 @@ def _recorder(args: argparse.Namespace) -> DecisionRecorder | None:
 def _load(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
     """The model's loading context for the chosen family; a missing family setting is a usage error."""
     if args.family == "djev":
-        from honing.backends.jev.djev import DjevDecisionModel, DjevSettings
-
-        if not args.djev_url or not args.model:
-            parser.error("--family djev needs --djev-url and --model (the upstream served name)")
-        if args.checkpoint_manifest is not None or args.pins is not None:
-            parser.error("djev is remote: local pins/checkpoint manifests cannot verify or select its weights")
-        return DjevDecisionModel.load(
-            DjevSettings(
-                url=args.djev_url,
-                model=args.model,
-                timeout=args.djev_timeout,
-                samples=args.djev_samples,
-                steps=args.djev_steps,
-            )
-        )
+        return _load_djev(parser, args)
     if args.family == "lettered":
         return _load_lettered(parser, args)
     if args.pins is None:
@@ -450,73 +436,116 @@ def _load(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
         parser.error("--engine sglang serves --family startlux and lettered only so far")
     if args.engine == "sglang" and args.sglang_python is None:
         parser.error("--engine sglang needs --sglang-python")
-    if args.family == "startlux":
-        from honing.backends.jev.startlux import StartLuxDecisionModel, StartLuxSettings
+    local = {
+        "startlux": _load_startlux,
+        "nimble": _load_nimble,
+        "nanojev": _load_nanojev,
+        "kev": _load_kev,
+        "laya": _load_laya,
+    }
+    return local[args.family](parser, args)
 
-        if args.startlux_source is None:
-            parser.error("--family startlux needs --startlux-source")
-        if args.checkpoint_manifest is not None:
-            parser.error("startlux serves the pinned releases only; it has no trained checkpoints yet")
-        return StartLuxDecisionModel.load(
-            StartLuxSettings(
-                pins_path=args.pins,
-                source_dir=args.startlux_source,
-                model=args.model or "startlux-4b",
-                gpu=args.gpu,
-                max_length=args.max_len or 8192,
-                engine=args.engine,
-                sglang_python=args.sglang_python,
-                prefix_cache=not args.no_prefix_cache,
-            )
-        )
-    if args.family == "nimble":
-        from honing.backends.jev.nimble import NimbleDecisionModel, NimbleSettings
 
-        if args.nimble_source is None or args.nimble_kit is None:
-            parser.error("--family nimble needs --nimble-source and --nimble-kit")
-        if args.checkpoint_manifest is not None:
-            parser.error("nimble serves the pinned release only; it has no trained checkpoints yet")
-        return NimbleDecisionModel.load(
-            NimbleSettings(
-                pins_path=args.pins,
-                source_dir=args.nimble_source,
-                kit_dir=args.nimble_kit,
-                model=args.model or "nimble-v4-max",
-                gpu=args.gpu,
-                max_length=args.max_len or 8192,
-            )
-        )
-    if args.family == "nanojev":
-        from honing.backends.jev.nanojev import NanoJevDecisionModel, NanoJevSettings
+def _load_djev(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
+    """A remote djev endpoint, whose weights no local pin can check."""
+    from honing.backends.jev.djev import DjevDecisionModel, DjevSettings
 
-        if args.nanojev_source is None:
-            parser.error("--family nanojev needs --nanojev-source")
-        return NanoJevDecisionModel.load(
-            NanoJevSettings(
-                pins_path=args.pins,
-                source_dir=args.nanojev_source,
-                model=args.model or "nanojev",
-                gpu=args.gpu,
-                checkpoint_manifest=args.checkpoint_manifest,
-                max_length=args.max_len or 2048,
-                inference=args.nanojev_inference,
-            )
+    if not args.djev_url or not args.model:
+        parser.error("--family djev needs --djev-url and --model (the upstream served name)")
+    if args.checkpoint_manifest is not None or args.pins is not None:
+        parser.error("djev is remote: local pins/checkpoint manifests cannot verify or select its weights")
+    return DjevDecisionModel.load(
+        DjevSettings(
+            url=args.djev_url,
+            model=args.model,
+            timeout=args.djev_timeout,
+            samples=args.djev_samples,
+            steps=args.djev_steps,
         )
-    if args.family == "kev":
-        from honing.backends.jev.kev import KevDecisionModel, KevSettings
+    )
 
-        if args.kev_source is None:
-            parser.error("--family kev needs --kev-source")
-        return KevDecisionModel.load(
-            KevSettings(
-                pins_path=args.pins,
-                source_dir=args.kev_source,
-                model=args.model or "kev-0.8b",
-                gpu=args.gpu,
-                checkpoint_manifest=args.checkpoint_manifest,
-                dtype=args.dtype,
-            )
+
+def _load_startlux(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
+    """A pinned StartLux release, served natively or by SGLang."""
+    from honing.backends.jev.startlux import StartLuxDecisionModel, StartLuxSettings
+
+    if args.startlux_source is None:
+        parser.error("--family startlux needs --startlux-source")
+    if args.checkpoint_manifest is not None:
+        parser.error("startlux serves the pinned releases only; it has no trained checkpoints yet")
+    return StartLuxDecisionModel.load(
+        StartLuxSettings(
+            pins_path=args.pins,
+            source_dir=args.startlux_source,
+            model=args.model or "startlux-4b",
+            gpu=args.gpu,
+            max_length=args.max_len or 8192,
+            engine=args.engine,
+            sglang_python=args.sglang_python,
+            prefix_cache=not args.no_prefix_cache,
         )
+    )
+
+
+def _load_nimble(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
+    """The pinned Nimble release."""
+    from honing.backends.jev.nimble import NimbleDecisionModel, NimbleSettings
+
+    if args.nimble_source is None or args.nimble_kit is None:
+        parser.error("--family nimble needs --nimble-source and --nimble-kit")
+    if args.checkpoint_manifest is not None:
+        parser.error("nimble serves the pinned release only; it has no trained checkpoints yet")
+    return NimbleDecisionModel.load(
+        NimbleSettings(
+            pins_path=args.pins,
+            source_dir=args.nimble_source,
+            kit_dir=args.nimble_kit,
+            model=args.model or "nimble-v4-max",
+            gpu=args.gpu,
+            max_length=args.max_len or 8192,
+        )
+    )
+
+
+def _load_nanojev(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
+    """A pinned NanoJev release, or a checkpoint trained from one."""
+    from honing.backends.jev.nanojev import NanoJevDecisionModel, NanoJevSettings
+
+    if args.nanojev_source is None:
+        parser.error("--family nanojev needs --nanojev-source")
+    return NanoJevDecisionModel.load(
+        NanoJevSettings(
+            pins_path=args.pins,
+            source_dir=args.nanojev_source,
+            model=args.model or "nanojev",
+            gpu=args.gpu,
+            checkpoint_manifest=args.checkpoint_manifest,
+            max_length=args.max_len or 2048,
+            inference=args.nanojev_inference,
+        )
+    )
+
+
+def _load_kev(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
+    """A pinned Kev release, or a checkpoint trained from one."""
+    from honing.backends.jev.kev import KevDecisionModel, KevSettings
+
+    if args.kev_source is None:
+        parser.error("--family kev needs --kev-source")
+    return KevDecisionModel.load(
+        KevSettings(
+            pins_path=args.pins,
+            source_dir=args.kev_source,
+            model=args.model or "kev-0.8b",
+            gpu=args.gpu,
+            checkpoint_manifest=args.checkpoint_manifest,
+            dtype=args.dtype,
+        )
+    )
+
+
+def _load_laya(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
+    """A pinned Laya release, or a checkpoint trained from one."""
     from honing.backends.jev.laya import LayaDecisionModel, LayaSettings
 
     if args.model is None or args.model_config_dir is None or args.laya_source is None:

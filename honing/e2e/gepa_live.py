@@ -505,52 +505,57 @@ class _AbortedError(Exception):
     """Enough moves in a row were abandoned that the run stops."""
 
 
-def run_live(
-    pipeline: PipelineRun,
-    schedule: Sequence[Mapping[str, Any]],
-    options: LiveOptions,
-    tracker: RunTracker | None = None,
-) -> dict[str, Any]:
-    """Run the schedule; an unavailable policy abandons its move, and enough of them in a row end the run."""
-    campaign, run_log = pipeline.campaign, _run_log(pipeline.context)
-    tracker = tracker or NullTracker()
-    records = ChainRecords(campaign.chain.record_path)
-    steps: list[dict[str, Any]] = []
-    consecutive = 0
-    first_publish: str | None = None
+class _LiveRun:
+    """One live schedule as it runs: its steps so far, and how many moves in a row were abandoned."""
 
-    def log_step(index: int) -> None:
-        usage = move_usage(run_log, index, options.policy_price_model, options.policy_api_base)
-        tracker.log_step(index, step_values(steps[-1], records.new(), usage))
+    def __init__(self, pipeline: PipelineRun, options: LiveOptions, tracker: RunTracker) -> None:
+        self.campaign, self.run_log = pipeline.campaign, _run_log(pipeline.context)
+        self.options, self.tracker = options, tracker
+        self.records = ChainRecords(self.campaign.chain.record_path)
+        self.steps: list[dict[str, Any]] = []
+        self.index = 0
+        self.consecutive = 0
+        self.first_publish: str | None = None
 
-    def harness_move(index: int, entry: Mapping[str, Any]) -> dict[str, Any]:
-        nonlocal consecutive
-        run_log.move, run_log.phase = index, "parent"
+    def run(self, schedule: Sequence[Mapping[str, Any]]) -> str | None:
+        """Play the schedule. Returns why it stopped early, or None."""
+        try:
+            for entry in schedule:
+                if entry["kind"] == "rollback":
+                    self.rollback(entry)
+                    continue
+                until_publish = entry["kind"] == "harness_until_publish"
+                for _ in range(int(entry["max_moves"] if until_publish else entry.get("repeat", 1))):
+                    if self.harness(entry)["result"] == "published" and until_publish:
+                        break
+        except _AbortedError as stop:
+            _LOGGER.error("stopping the run: %s", stop)
+            return str(stop)
+        return None
+
+    def add(self, step: dict[str, Any]) -> dict[str, Any]:
+        """Keep the current move's step and log it with the chain records it wrote and its usage."""
+        self.steps.append(step)
+        options = self.options
+        usage = move_usage(self.run_log, self.index, options.policy_price_model, options.policy_api_base)
+        self.tracker.log_step(self.index, step_values(step, self.records.new(), usage))
+        return step
+
+    def rollback(self, entry: Mapping[str, Any]) -> None:
+        self.index += 1
+        self.run_log.move, self.run_log.phase = self.index, "parent"
+        to = self.first_publish if entry["to"] == FIRST_PUBLISH else str(entry["to"])
+        self.add(_rollback(self.campaign, self.run_log, self.index, to))
+
+    def harness(self, entry: Mapping[str, Any]) -> dict[str, Any]:
+        self.index += 1
+        self.run_log.move, self.run_log.phase = self.index, "parent"
         move = _move({"kind": "harness", "label": entry.get("label")})
         try:
-            outcome = campaign.advance(move)
+            outcome = self.campaign.advance(move)
         except PolicyUnavailableError as error:
-            episodes = [row for row in run_log.episodes if row["move"] == index]
-            _LOGGER.error("move %d abandoned: policy unavailable (%s, status %s)", index, error.kind, error.status)
-            run_log.faults.append(
-                {
-                    "move": index,
-                    "label": entry.get("label"),
-                    "kind": error.kind,
-                    "status": error.status,
-                    "task_id": error.task_id,
-                    "phase": run_log.phase,
-                    "episodes_started": len(episodes),
-                    "usage": _sum_usage(episodes),
-                }
-            )
-            steps.append({"index": index, "move": move.kind, "label": entry.get("label"), "result": "abandoned"})
-            log_step(index)
-            consecutive += 1
-            if consecutive >= options.max_consecutive_faults:
-                raise _AbortedError(f"{consecutive} moves in a row abandoned: the policy is unavailable") from None
-            return steps[-1]
-        consecutive = 0
+            return self.abandon(entry, move, error)
+        self.consecutive = 0
         step = _step(outcome)
         # The pipeline calls a gated candidate that was not published "rolled back"; here a
         # rollback is its own step, so the gate's verdict is named for what it was.
@@ -560,35 +565,46 @@ def run_live(
         # the incumbent (GEPASelector.decide), so the summary shows both.
         if outcome.decision is not None and "gepa_served_mean" in outcome.decision.metrics:
             step["served_mean"] = outcome.decision.metrics["gepa_served_mean"]
-        steps.append({"index": index, "label": entry.get("label"), **step})
-        log_step(index)
-        return steps[-1]
+        step = self.add({"index": self.index, "label": entry.get("label"), **step})
+        if step["result"] == "published" and self.first_publish is None:
+            self.first_publish = str(step["release"])
+        return step
 
-    index = 0
-    aborted = None
-    try:
-        for entry in schedule:
-            kind = entry["kind"]
-            if kind == "rollback":
-                index += 1
-                run_log.move, run_log.phase = index, "parent"
-                to = first_publish if entry["to"] == FIRST_PUBLISH else str(entry["to"])
-                steps.append(_rollback(campaign, run_log, index, to))
-                log_step(index)
-                continue
-            until_publish = kind == "harness_until_publish"
-            for _ in range(int(entry["max_moves"] if until_publish else entry.get("repeat", 1))):
-                index += 1
-                step = harness_move(index, entry)
-                if step["result"] == "published" and first_publish is None:
-                    first_publish = str(step["release"])
-                if until_publish and step["result"] == "published":
-                    break
-    except _AbortedError as stop:
-        aborted = str(stop)
-        _LOGGER.error("stopping the run: %s", aborted)
-    run_log.write()
-    return {"steps": steps, "aborted": aborted}
+    def abandon(self, entry: Mapping[str, Any], move: Any, error: PolicyUnavailableError) -> dict[str, Any]:
+        """Record the move as abandoned in faults.jsonl, and end the run after too many in a row."""
+        index, run_log = self.index, self.run_log
+        episodes = [row for row in run_log.episodes if row["move"] == index]
+        _LOGGER.error("move %d abandoned: policy unavailable (%s, status %s)", index, error.kind, error.status)
+        run_log.faults.append(
+            {
+                "move": index,
+                "label": entry.get("label"),
+                "kind": error.kind,
+                "status": error.status,
+                "task_id": error.task_id,
+                "phase": run_log.phase,
+                "episodes_started": len(episodes),
+                "usage": _sum_usage(episodes),
+            }
+        )
+        step = self.add({"index": index, "move": move.kind, "label": entry.get("label"), "result": "abandoned"})
+        self.consecutive += 1
+        if self.consecutive >= self.options.max_consecutive_faults:
+            raise _AbortedError(f"{self.consecutive} moves in a row abandoned: the policy is unavailable") from None
+        return step
+
+
+def run_live(
+    pipeline: PipelineRun,
+    schedule: Sequence[Mapping[str, Any]],
+    options: LiveOptions,
+    tracker: RunTracker | None = None,
+) -> dict[str, Any]:
+    """Run the schedule; an unavailable policy abandons its move, and enough of them in a row end the run."""
+    live = _LiveRun(pipeline, options, tracker or NullTracker())
+    aborted = live.run(schedule)
+    live.run_log.write()
+    return {"steps": live.steps, "aborted": aborted}
 
 
 def _rollback(campaign: Any, run_log: RunLog, index: int, to: str | None) -> dict[str, Any]:
@@ -917,8 +933,8 @@ def _charge(start: Archive, record: Mapping[str, Any], validation: int) -> int:
     return _method_episodes(record) + validation * (2 if start.candidates[0].validation_scores is None else 1)
 
 
-def _check_identities(moves: Sequence[_Move], run_log: RunLog, validation_ids: Sequence[str]) -> list[Check]:
-    validation = len(validation_ids)
+def _check_charges(moves: Sequence[_Move], run_log: RunLog, validation: int) -> list[Check]:
+    """5a: each move charged what GEPA charges. 5b: the final state's metric calls are the final path's charges."""
     per_move, path_problems = [], []
     at_release: dict[str, int] = {"r0000": 0}
     charged = 0
@@ -939,38 +955,6 @@ def _check_identities(moves: Sequence[_Move], run_log: RunLog, validation_ids: S
     final = next((m.record for m in reversed(moves) if m.record is not None and m.record["op"] != "rollback"), None)
     if final is not None and Archive.from_state(_state(final)).metric_calls != charged:
         path_problems.append(f"final metric_calls {Archive.from_state(_state(final)).metric_calls} != {charged}")
-
-    # Every agent process the runner started is in commits.jsonl or faults.jsonl, and each move's own count matches.
-    counted, fault_episodes, row_problems = 0, 0, []
-    for move in moves:
-        rows = [e for e in run_log.episodes if e["move"] == move.index]
-        if move.record is None:
-            if move.step["result"] == "abandoned":
-                fault = next((f for f in run_log.faults if f["move"] == move.index), None)
-                if fault is None:
-                    row_problems.append(f"move {move.index}: abandoned, but faults.jsonl has no row for it")
-                    continue
-                fault_episodes += int(fault["episodes_started"])
-                if int(fault["episodes_started"]) != len(rows):
-                    row_problems.append(f"move {move.index}: faults.jsonl says {fault['episodes_started']}")
-            continue
-        if move.record["op"] == "rollback":
-            continue
-        expected = _method_episodes(move.record) + (2 * validation if move.record["op"] != "skip" else 0)
-        counted += expected
-        if expected != len(rows):
-            row_problems.append(f"move {move.index}: commits.jsonl says {expected}, the runner ran {len(rows)}")
-    if run_log.started != counted + fault_episodes:
-        row_problems.append(f"runner started {run_log.started}, recorded {counted} + {fault_episodes} in faults")
-
-    # An abandoned move charges nothing: the next move starts from the state the abandoned one started from.
-    fault_problems = []
-    for fault in run_log.faults:
-        later = [m for m in moves if m.index > fault["move"]]
-        if not later or later[0].step["move"] == "rollback" or later[0].index not in run_log.starts:
-            continue
-        if _canonical(run_log.starts[later[0].index]) != _canonical(run_log.starts[fault["move"]]):
-            fault_problems.append(f"move {fault['move']} changed GEPA's state")
     return [
         Check("5a metric calls per move", not per_move, "; ".join(per_move) or "every move charged as GEPA charges"),
         Check(
@@ -978,17 +962,59 @@ def _check_identities(moves: Sequence[_Move], run_log: RunLog, validation_ids: S
             not path_problems,
             "; ".join(path_problems) or f"final metric_calls {charged} = charges on the final path",
         ),
-        Check(
-            "5c every episode accounted for",
-            not row_problems,
-            "; ".join(row_problems)
-            or f"runner started {run_log.started} = {counted} in commits.jsonl + {fault_episodes} in faults.jsonl",
-        ),
-        Check(
-            "5d abandoned moves charge nothing",
-            not fault_problems,
-            "; ".join(fault_problems) or f"{len(run_log.faults)} abandoned moves left GEPA's state as it was",
-        ),
+    ]
+
+
+def _check_episodes(moves: Sequence[_Move], run_log: RunLog, validation: int) -> Check:
+    """5c: every agent process the runner started is in commits.jsonl or faults.jsonl, as many as its move says."""
+    counted, fault_episodes, problems = 0, 0, []
+    for move in moves:
+        ran = sum(1 for e in run_log.episodes if e["move"] == move.index)
+        if move.record is None and move.step["result"] == "abandoned":
+            fault = next((f for f in run_log.faults if f["move"] == move.index), None)
+            if fault is None:
+                problems.append(f"move {move.index}: abandoned, but faults.jsonl has no row for it")
+                continue
+            fault_episodes += int(fault["episodes_started"])
+            if int(fault["episodes_started"]) != ran:
+                problems.append(f"move {move.index}: faults.jsonl says {fault['episodes_started']}")
+        elif move.record is not None and move.record["op"] != "rollback":
+            expected = _method_episodes(move.record) + (2 * validation if move.record["op"] != "skip" else 0)
+            counted += expected
+            if expected != ran:
+                problems.append(f"move {move.index}: commits.jsonl says {expected}, the runner ran {ran}")
+    if run_log.started != counted + fault_episodes:
+        problems.append(f"runner started {run_log.started}, recorded {counted} + {fault_episodes} in faults")
+    return Check(
+        "5c every episode accounted for",
+        not problems,
+        "; ".join(problems)
+        or f"runner started {run_log.started} = {counted} in commits.jsonl + {fault_episodes} in faults.jsonl",
+    )
+
+
+def _check_abandoned(moves: Sequence[_Move], run_log: RunLog) -> Check:
+    """5d: an abandoned move charges nothing, so the next move starts from the state the abandoned one started from."""
+    problems = []
+    for fault in run_log.faults:
+        later = [m for m in moves if m.index > fault["move"]]
+        if not later or later[0].step["move"] == "rollback" or later[0].index not in run_log.starts:
+            continue
+        if _canonical(run_log.starts[later[0].index]) != _canonical(run_log.starts[fault["move"]]):
+            problems.append(f"move {fault['move']} changed GEPA's state")
+    return Check(
+        "5d abandoned moves charge nothing",
+        not problems,
+        "; ".join(problems) or f"{len(run_log.faults)} abandoned moves left GEPA's state as it was",
+    )
+
+
+def _check_identities(moves: Sequence[_Move], run_log: RunLog, validation_ids: Sequence[str]) -> list[Check]:
+    validation = len(validation_ids)
+    return [
+        *_check_charges(moves, run_log, validation),
+        _check_episodes(moves, run_log, validation),
+        _check_abandoned(moves, run_log),
     ]
 
 

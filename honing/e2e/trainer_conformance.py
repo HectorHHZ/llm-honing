@@ -27,7 +27,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import get_args
 
 from honing.campaign import rules
@@ -127,6 +128,94 @@ def _undeclared(trainer: Trainer) -> TrainJobSpec | None:
     return None
 
 
+def _refused(attempt: Callable[[], object]) -> str | None:
+    """The name of the error ``attempt`` raised, or None when it went through."""
+    try:
+        attempt()
+    except Exception as error:  # the expected outcome: the trainer refuses
+        return type(error).__name__
+    return None
+
+
+@dataclass
+class _Cases:
+    """The cases of :func:`check_trainer`, each returning whether it passed and what was seen."""
+
+    trainer: Trainer
+    base: ModelSnapshot
+    head: HoneRelease
+    data: DataProvider
+    rollout: RolloutProvider | None
+    tasks: Sequence[Task]
+    samples_per_task: int
+    #: Every job that trained, in order, with its batch and result.
+    trained: list[tuple[TrainJobSpec, TrainingBatch | None, TrainResult]] = field(default_factory=list)
+
+    def support(self, jobs: Sequence[TrainJobSpec]) -> tuple[bool, str]:
+        support = self.trainer.support
+        rules.architecture_supported(self.base.architecture, support)
+        for job in jobs:
+            rules.algorithm_requirements_met(job, support)
+        declared = sorted(name for name, how in support.algorithms if how != "unsupported")
+        return True, f"{support.name}: algorithms {declared}, contracts {sorted(support.contracts)}"
+
+    def train(self, job: TrainJobSpec) -> tuple[bool, str]:
+        batch = _batch(job, self.data, self.rollout, self.head, self.tasks, self.samples_per_task)
+        result = self.trainer.train(job, self.base, batch)
+        problems = _result_problems(result, self.base, self.trainer)
+        if problems:
+            return False, "; ".join(problems)
+        self.trained.append((job, batch, result))
+        source = "rollouts" if requirements_for(job).requires_rollout else "fixed data"
+        label = f"{source} batch {batch.batch_id}" if batch is not None else "configured edits (no batch)"
+        return True, f"{label} -> {result.snapshot.checkpoint.checksum[:16]}"
+
+    def fresh(self) -> tuple[bool, str]:
+        if not self.trained:
+            return False, "no job trained, so there is nothing to train again"
+        job, batch, first = self.trained[0]
+        second = self.trainer.train(job, self.base, batch)
+        a, b = first.snapshot.checkpoint, second.snapshot.checkpoint
+        if a.location == b.location and a.checksum != b.checksum:
+            return False, f"the second run wrote different weights to the first run's location {a.location}"
+        same = "the same weights" if a.checksum == b.checksum else "new weights"
+        return True, f"a second {job.algorithm} run left the first in place and produced {same}"
+
+    def refuses(self) -> tuple[bool, str]:
+        if not self.trained:
+            return False, "no job trained, so there is no valid batch to misuse"
+        job, batch, _ = self.trained[0]
+        trainer, base = self.trainer, self.base
+        if requirements_for(job).requires_batch:
+            if (error := _refused(lambda: trainer.train(job, base, None))) is None:
+                return False, f"{job.algorithm} trained with no batch"
+            refused = [f"no batch ({error})"]
+        else:
+            unexpected = TrainingBatch(
+                "unexpected", DataContract("token_sequences"), samples=(PolicySample((1,), (1,)),)
+            )
+            if (error := _refused(lambda: trainer.train(job, base, unexpected))) is None:
+                return False, f"{job.algorithm} accepted a batch it does not consume"
+            refused = [f"unexpected batch ({error})"]
+        undeclared = _undeclared(trainer)
+        if undeclared is not None:
+            other = replace(undeclared, steps=job.steps)
+            if (error := _refused(lambda: trainer.train(other, base, batch))) is None:
+                return False, f"it trained {undeclared.algorithm}, which its BackendSupport does not declare"
+            refused.append(f"undeclared {undeclared.algorithm} ({error})")
+        return True, "refused " + " and ".join(refused)
+
+
+def _case(checks: list[TrainerCheck], name: str, body: Callable[[], tuple[bool, str]]) -> bool:
+    """Run one case into ``checks``. A case that raises fails with the error as its detail."""
+    try:
+        passed, detail = body()
+    except Exception as error:  # a conformance case reports, rather than stops on, a trainer's failure
+        passed, detail = False, f"{type(error).__name__}: {error}"
+    checks.append(TrainerCheck(name, passed, detail))
+    return passed
+
+
 def check_trainer(
     trainer: Trainer,
     *,
@@ -141,89 +230,15 @@ def check_trainer(
     """Run every case; a case that raises fails with the error as its detail, and later cases still run."""
     if not jobs:
         raise ValueError("give at least one job to try")
-    checks: list[TrainerCheck] = []
     head = HoneRelease("r0000", UpdateCandidate("init", None, base, harness=harness), None)
-
-    def case(name: str, body: Callable[[], tuple[bool, str]]) -> bool:
-        try:
-            passed, detail = body()
-        except Exception as error:  # a conformance case reports, rather than stops on, a trainer's failure
-            passed, detail = False, f"{type(error).__name__}: {error}"
-        checks.append(TrainerCheck(name, passed, detail))
-        return passed
-
-    def support() -> tuple[bool, str]:
-        rules.architecture_supported(base.architecture, trainer.support)
-        for job in jobs:
-            rules.algorithm_requirements_met(job, trainer.support)
-        declared = sorted(name for name, how in trainer.support.algorithms if how != "unsupported")
-        return True, f"{trainer.support.name}: algorithms {declared}, contracts {sorted(trainer.support.contracts)}"
-
-    if not case("support", support):
+    cases = _Cases(trainer, base, head, data, rollout, tasks, samples_per_task)
+    checks: list[TrainerCheck] = []
+    if not _case(checks, "support", lambda: cases.support(jobs)):
         return checks
-
-    results: dict[int, tuple[TrainJobSpec, TrainingBatch | None, TrainResult]] = {}
-    for index, job in enumerate(jobs):
-
-        def train(job: TrainJobSpec = job, index: int = index) -> tuple[bool, str]:
-            batch = _batch(job, data, rollout, head, tasks, samples_per_task)
-            result = trainer.train(job, base, batch)
-            problems = _result_problems(result, base, trainer)
-            if problems:
-                return False, "; ".join(problems)
-            results[index] = (job, batch, result)
-            source = "rollouts" if requirements_for(job).requires_rollout else "fixed data"
-            label = f"{source} batch {batch.batch_id}" if batch is not None else "configured edits (no batch)"
-            return True, f"{label} -> {result.snapshot.checkpoint.checksum[:16]}"
-
-        case(f"train:{job.algorithm}", train)
-
-    def fresh() -> tuple[bool, str]:
-        if not results:
-            return False, "no job trained, so there is nothing to train again"
-        job, batch, first = next(iter(results.values()))
-        second = trainer.train(job, base, batch)
-        a, b = first.snapshot.checkpoint, second.snapshot.checkpoint
-        if a.location == b.location and a.checksum != b.checksum:
-            return False, f"the second run wrote different weights to the first run's location {a.location}"
-        same = "the same weights" if a.checksum == b.checksum else "new weights"
-        return True, f"a second {job.algorithm} run left the first in place and produced {same}"
-
-    case("fresh", fresh)
-
-    def refuses() -> tuple[bool, str]:
-        if not results:
-            return False, "no job trained, so there is no valid batch to misuse"
-        job, batch, _ = next(iter(results.values()))
-        refused = []
-        if requirements_for(job).requires_batch:
-            try:
-                trainer.train(job, base, None)
-            except Exception as error:  # the expected outcome: the trainer refuses
-                refused.append(f"no batch ({type(error).__name__})")
-            else:
-                return False, f"{job.algorithm} trained with no batch"
-        else:
-            unexpected = TrainingBatch(
-                "unexpected", DataContract("token_sequences"), samples=(PolicySample((1,), (1,)),)
-            )
-            try:
-                trainer.train(job, base, unexpected)
-            except Exception as error:
-                refused.append(f"unexpected batch ({type(error).__name__})")
-            else:
-                return False, f"{job.algorithm} accepted a batch it does not consume"
-        undeclared = _undeclared(trainer)
-        if undeclared is not None:
-            try:
-                trainer.train(replace(undeclared, steps=job.steps), base, batch)
-            except Exception as error:  # the expected outcome
-                refused.append(f"undeclared {undeclared.algorithm} ({type(error).__name__})")
-            else:
-                return False, f"it trained {undeclared.algorithm}, which its BackendSupport does not declare"
-        return True, "refused " + " and ".join(refused)
-
-    case("refuses", refuses)
+    for job in jobs:
+        _case(checks, f"train:{job.algorithm}", partial(cases.train, job))
+    _case(checks, "fresh", cases.fresh)
+    _case(checks, "refuses", cases.refuses)
     return checks
 
 

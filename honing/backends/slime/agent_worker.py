@@ -498,11 +498,8 @@ async def _stop_agent(sandbox: LocalContainerSandbox) -> int:
     raise _InfraError(f"the agent's processes outlived pkill: {out.strip()[:200]}")
 
 
-async def _run_episode(episode_dir: Path, episode: Episode, result: dict[str, Any]) -> None:
-    """Run the episode, filling ``result`` as it goes; raise :class:`_InfraError` when it cannot run."""
-    started = time.monotonic()
-    _check_cli_tarballs(episode)
-    slime = _slime()
+def _policy_server(slime: Any, episode: Episode, result: dict[str, Any]) -> Any:
+    """The policy's tokenizer, once the policy server answered. Records its model info and context limit."""
     try:
         tokenizer = slime.transformers.AutoTokenizer.from_pretrained(
             episode.tokenizer_location, trust_remote_code=False
@@ -515,7 +512,6 @@ async def _run_episode(episode_dir: Path, episode: Episode, result: dict[str, An
         raise _InfraError(
             f"the policy server at {episode.sglang_url} did not answer /get_model_info: {error}"
         ) from error
-
     server_info = None
     if episode.max_context_tokens <= 0:
         try:
@@ -523,7 +519,15 @@ async def _run_episode(episode_dir: Path, episode: Episode, result: dict[str, An
         except Exception as error:  # a server that does not report it: SGLang's own 400 is then caught per call
             _LOGGER.warning("the policy server did not answer /server_info, so no context limit is set: %s", error)
     result["max_context_tokens"] = context_limit(episode.max_context_tokens, server_info)
+    return tokenizer
 
+
+async def _run_episode(episode_dir: Path, episode: Episode, result: dict[str, Any]) -> None:
+    """Run the episode, filling ``result`` as it goes; raise :class:`_InfraError` when it cannot run."""
+    started = time.monotonic()
+    _check_cli_tarballs(episode)
+    slime = _slime()
+    tokenizer = _policy_server(slime, episode, result)
     counts = _Counts()
     _count_turns(slime.common, counts)
     sampling = dict(episode.sampling_defaults)

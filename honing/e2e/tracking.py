@@ -135,6 +135,33 @@ def _number(value: object) -> float | None:
     return float(value)
 
 
+def _numbers(prefix: str, values: object) -> dict[str, float]:
+    """Every finite number in the mapping ``values``, each named ``prefix`` plus its key. The rest is left out."""
+    if not isinstance(values, Mapping):
+        return {}
+    return {f"{prefix}{name}": number for name, value in values.items() if (number := _number(value)) is not None}
+
+
+def _metrics(source: object) -> Mapping[str, Any]:
+    metrics = source.get("metrics", {}) if isinstance(source, Mapping) else {}
+    return metrics if isinstance(metrics, Mapping) else {}
+
+
+def _record_values(records: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+    """The numbers of a step's chain records: the candidate's and the selector's metrics, or a skip's spend."""
+    values: dict[str, float] = {}
+    for record in records:
+        op = record.get("op")
+        if op == "skip" and (spent := _number(record.get("episodes_spent"))) is not None:
+            values["candidate/method_episodes"] = spent
+        elif op in ("publish", "reject"):
+            values["move/published"] = 1.0 if op == "publish" else 0.0
+            candidate = {k: v for k, v in _metrics(record.get("candidate")).items() if not k.startswith("cost_")}
+            values |= _numbers("candidate/", candidate)  # its cost_* are logged as cost/* from the step
+            values |= _numbers("selector/", _metrics(record.get("decision")))
+    return values
+
+
 def step_values(
     step: Mapping[str, Any],
     records: Sequence[Mapping[str, Any]] = (),
@@ -153,32 +180,10 @@ def step_values(
     cost = step.get("cost")
     if isinstance(cost, Mapping):
         # An unknown part (None) is not logged, so a chart never shows it as free.
-        by_purpose = cost.get("episodes")
-        for purpose, count in (by_purpose.items() if isinstance(by_purpose, Mapping) else ()):
-            if (number := _number(count)) is not None:
-                values[f"cost/episodes_{purpose}"] = number
-        for name, value in cost.items():
-            if (number := _number(value)) is not None:
-                values[f"cost/{name}"] = number
-    for record in records:
-        op = record.get("op")
-        if op == "skip":
-            if (spent := _number(record.get("episodes_spent"))) is not None:
-                values["candidate/method_episodes"] = spent
-            continue
-        if op not in ("publish", "reject"):
-            continue
-        values["move/published"] = 1.0 if op == "publish" else 0.0
-        for prefix, source in (("candidate", record.get("candidate")), ("selector", record.get("decision"))):
-            metrics = source.get("metrics", {}) if isinstance(source, Mapping) else {}
-            for name, value in metrics.items():
-                if prefix == "candidate" and name.startswith("cost_"):
-                    continue  # logged as cost/* from the step
-                if (number := _number(value)) is not None:
-                    values[f"{prefix}/{name}"] = number
-    for name, value in (usage or {}).items():
-        if (number := _number(value)) is not None:
-            values[f"usage/{name}"] = number
+        values |= _numbers("cost/episodes_", cost.get("episodes"))
+        values |= _numbers("cost/", cost)
+    values |= _record_values(records)
+    values |= _numbers("usage/", usage or {})
     return values
 
 

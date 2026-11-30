@@ -160,7 +160,7 @@ def job_for(algorithm: str, steps: int) -> TrainJobSpec:
     return TrainJobSpec(algorithm="opd", rollout="direct", teacher=teacher, steps=steps)
 
 
-def main() -> int:
+def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--algorithm", choices=ALGORITHMS, default="grpo")
     parser.add_argument("--base", type=Path, required=True, help="Hugging Face checkpoint directory")
@@ -210,7 +210,11 @@ def main() -> int:
         parser.error("--teacher-model applies to --algorithm opsd only")
     if args.prompt_style is None:
         args.prompt_style = "work" if args.algorithm == "opsd" else "boxed"
+    return args
 
+
+def main() -> int:
+    args = _arguments()
     args.work_dir.mkdir(parents=True, exist_ok=True)
     run = args.work_dir / time.strftime(f"{args.algorithm}-step-%Y%m%d-%H%M%S")
     run.mkdir()

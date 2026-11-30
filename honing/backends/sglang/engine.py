@@ -126,7 +126,8 @@ def die_with_parent() -> None:
 def _stop(process: subprocess.Popen[bytes]) -> None:
     """Stop the server and every process it started (scheduler, detokenizer): they share its process group."""
     for sig, wait in ((signal.SIGTERM, 60), (signal.SIGKILL, 30)):
-        with contextlib.suppress(ProcessLookupError):
+        # As honing.harness.processes.signal_group, kept here so this module needs the standard library only.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, sig)
         try:
             process.wait(timeout=wait)

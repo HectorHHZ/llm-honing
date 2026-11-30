@@ -68,6 +68,18 @@ SUPPORT = BackendSupport(
 )
 
 
+def _trainable(job: TrainJobSpec, model: Any) -> list[tuple[str, Any]]:
+    """The parameters ``job`` trains, by name. A ``param_subset`` policy freezes every other parameter."""
+    if job.update_policy.kind == "param_subset":
+        patterns = [re.compile(p) for p in job.update_policy.trainable_patterns]
+        for name, parameter in model.named_parameters():
+            parameter.requires_grad_(any(p.search(name) for p in patterns))
+    trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+    if not trainable:
+        raise ContractError("no parameter matches the update policy")
+    return trainable
+
+
 @dataclass(frozen=True)
 class JevTrainerSettings:
     """Where and how the trainer runs.
@@ -235,52 +247,16 @@ class LocalJevTrainer:
 
     def _train(self, job: TrainJobSpec, base: ModelSnapshot, batch: TrainingBatch, run: Path) -> TrainResult:
         settings = self._settings
-        os.environ.update(HF_HUB_OFFLINE="1", USE_TF="0", TOKENIZERS_PARALLELISM="false")
-        if settings.deterministic:
-            # cuBLAS reads this when CUDA initializes, which has not happened yet.
-            os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-        pins = json.loads(settings.pins_path.read_text())
-        source = settings.laya_source
-        revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
-        if revision != pins["layaSource"]["revision"]:
-            raise ContractError("the Laya source differs from its pin")
-        if str(source) not in sys.path:
-            sys.path.insert(0, str(source))
-        import torch
-        from laya.agent import Agent
-        from laya.common import QTYPES, build_model, build_sequence, render_options
-        from safetensors.torch import load_file
-        from transformers import AutoTokenizer
-
-        torch.set_num_threads(4)
-        if settings.deterministic:
-            torch.use_deterministic_algorithms(True)
-        torch.manual_seed(settings.seed)
-        random.seed(settings.seed)
         record = json.loads(settings.model_record.read_text())
-        parent = Path(base.checkpoint.location)
-        if _sha256(parent / "model.safetensors") != base.checkpoint.checksum:
-            raise ContractError("the base checkpoint's weights differ from its checksum")
-        cfg = json.loads((parent / "rl_agent_config.json").read_text())
-        cfg.update(max_len=MAX_LEN, head_max_len=HEAD_MAX_LEN)
-        tok = AutoTokenizer.from_pretrained(parent / "tokenizer", local_files_only=True)
+        torch, agent, qtypes, build_sequence, render_options, tok, model, cfg, revision = self._setup(base)
         items, validation, packing = self._examples(
-            batch.decisions, tok, Agent, QTYPES, (build_sequence, render_options)
+            batch.decisions, tok, agent, qtypes, (build_sequence, render_options)
         )
         items, validation, overlap = deduplicated_split(items, validation, settings.min_validation)
         device = "cuda"
-        model = build_model(cfg, encoder_dir=str(parent / "encoder"))
-        model.load_state_dict(load_file(parent / "model.safetensors"), strict=True)
         model.encoder.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         model.head_checkpointing = True
-        model.to(device)
-        if job.update_policy.kind == "param_subset":
-            patterns = [re.compile(p) for p in job.update_policy.trainable_patterns]
-            for name, parameter in model.named_parameters():
-                parameter.requires_grad_(any(p.search(name) for p in patterns))
-        trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
-        if not trainable:
-            raise ContractError("no parameter matches the update policy")
+        trainable = _trainable(job, model)
         encoder = [p for n, p in trainable if n.startswith("encoder.")]
         head = [p for n, p in trainable if not n.startswith("encoder.")]
         groups = [
@@ -351,6 +327,7 @@ class LocalJevTrainer:
         settings = self._settings
         os.environ.update(HF_HUB_OFFLINE="1", USE_TF="0", TOKENIZERS_PARALLELISM="false")
         if settings.deterministic:
+            # cuBLAS reads this when CUDA initializes, which has not happened yet.
             os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
         pins = json.loads(settings.pins_path.read_text())
         revision = subprocess.check_output(
@@ -391,13 +368,7 @@ class LocalJevTrainer:
         )
         forward = self._forward(torch, model, tok.pad_token_id, "cuda")
         behavior_gap = record_start(torch, model, examples, forward=forward, batch_size=settings.batch_size)
-        if job.update_policy.kind == "param_subset":
-            patterns = [re.compile(p) for p in job.update_policy.trainable_patterns]
-            for name, parameter in model.named_parameters():
-                parameter.requires_grad_(any(p.search(name) for p in patterns))
-        trainable = [p for p in model.parameters() if p.requires_grad]
-        if not trainable:
-            raise ContractError("no parameter matches the update policy")
+        trainable = [p for _, p in _trainable(job, model)]
         optimizer = torch.optim.AdamW(trainable, lr=settings.encoder_lr, weight_decay=0.0)
         started = time.time()
         history = policy_gradient_epochs(

@@ -25,6 +25,7 @@ from pathlib import Path
 
 from honing.backends.sglang.engine import die_with_parent
 from honing.core import ContractError, PolicyEndpoint, require
+from honing.harness.processes import signal_group
 
 PUBLIC_MODEL = "honing"
 KEY_ENV = "HONING_GATEWAY_KEY"
@@ -237,9 +238,7 @@ def _interrupt(*_: object) -> None:
 
 def _stop(process: subprocess.Popen[bytes]) -> None:
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        # macOS answers EPERM, not ESRCH, once the whole group has exited.
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, sig)
+        signal_group(process.pid, sig)
         try:
             process.wait(timeout=15)
             return
