@@ -186,7 +186,9 @@ def model_source(context: Any) -> FakeModelSource:
 
 
 class QualityServers:
-    """Satisfies PolicyEndpoints: one in-process decision server per model quality, started on first use.
+    """Satisfies PolicyEndpoints: one in-process decision server per checkpoint, started on first use.
+
+    Each server reports its checkpoint's checksum as ``weightsSha256``, as a real family does, so a probe can check it.
 
     With ``recorder``, which makes a recorder for each server, every server records its answered decisions.
     """
@@ -194,19 +196,20 @@ class QualityServers:
     def __init__(self, world: FakeWorld, recorder: Callable[[], DecisionRecorder] | None = None) -> None:
         self._world = world
         self._recorder = recorder
-        self._servers: dict[float, tuple[DecisionServer, threading.Thread]] = {}
+        self._servers: dict[str, tuple[DecisionServer, threading.Thread]] = {}
         self._lock = threading.Lock()
 
     def resolve(self, policy: PolicyRef) -> PolicyEndpoint:
-        quality = self._world.quality[policy.checkpoint.checksum]
+        checksum = policy.checkpoint.checksum
+        quality = self._world.quality[checksum]
         with self._lock:
-            if quality not in self._servers:
+            if checksum not in self._servers:
                 recorder = self._recorder() if self._recorder is not None else None
-                server = DecisionServer(("127.0.0.1", 0), ForecastModel(quality), recorder)
+                server = DecisionServer(("127.0.0.1", 0), ForecastModel(quality, checksum), recorder)
                 thread = threading.Thread(target=server.serve, daemon=True)
                 thread.start()
-                self._servers[quality] = (server, thread)
-            url = self._servers[quality][0].url
+                self._servers[checksum] = (server, thread)
+            url = self._servers[checksum][0].url
         return PolicyEndpoint(url, "fake-tokenizer", f"forecast-q{quality:.3f}", runtime="jev_decision", gpus=1)
 
     def close(self) -> None:
