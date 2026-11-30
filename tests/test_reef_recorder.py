@@ -313,7 +313,8 @@ def test_a_wrong_token_or_url_is_logged_and_counted_apart_and_its_records_wait(
     with caplog.at_level(logging.WARNING, logger="honing.backends.reef.recorder"):
         for i in range(3):
             assert decide(server.url, body(f"d{i}"), TAGS)[0] == 200
-        wait_for(lambda: fake_reef.posts >= 3)
+        # The fake counts a post before it answers, so wait on the recorder's own count.
+        wait_for(lambda: health(server.url)["reef"][count] >= 3)
     counts = health(server.url)["reef"]
     assert counts[count] >= 3 and counts["sent"] == 0 and counts["refused"] == 0
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
