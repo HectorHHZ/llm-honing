@@ -31,7 +31,7 @@ def test_a_lead_reviewers_own_pull_request_passes_without_a_review() -> None:
 
 @pytest.mark.unit
 def test_the_lead_reviewers_are_xuan_hector_lucas_and_jay() -> None:
-    assert set(LEADS) == {"Xuan-1998", "HectorHHZ", "Brocoliman", "jayzou3773"}
+    assert set(LEADS) == {"Xuan-1998", "HectorHHZ", "Brocoliman", "jayzou3773", "malusamayo"}
 
 
 @pytest.mark.unit

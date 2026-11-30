@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 #: The maintainers' lead reviewers, by GitHub login: Xuan, Hector, Lucas and Jay (Xinkai). Their own pull requests
 #: need no other review, and everyone else's need one of theirs.
-LEADS = ("Xuan-1998", "HectorHHZ", "Brocoliman", "jayzou3773")
+LEADS = ("Xuan-1998", "HectorHHZ", "Brocoliman", "jayzou3773", "malusamayo")
 
 
 @dataclass(frozen=True)
