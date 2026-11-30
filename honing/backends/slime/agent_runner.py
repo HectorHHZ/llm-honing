@@ -37,7 +37,6 @@ import re
 import shutil
 import signal
 import uuid
-import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -57,6 +56,7 @@ from honing.core import (
     Task,
 )
 from honing.harness.endpoints import resolve_endpoint
+from honing.harness.processes import Slots
 from honing.harness.tasks import TaskSuite
 
 AGENT = "claude_code"
@@ -84,6 +84,7 @@ PASSTHROUGH = (
     "HF_HOME",
     "HF_HUB_OFFLINE",
 )
+
 WORKER_MODULE = "honing.backends.slime.agent_worker"
 # The exit code of an episode whose harness was refused before any worker started, as the OpenHands runner's.
 REFUSED = 2
@@ -385,15 +386,12 @@ class SlimeEpisodeRunner:
         self._settings = settings
         # Absolute, because the worker runs in its episode's directory and is handed the path.
         self._episodes = episodes.resolve()
-        self._concurrency = concurrency
         self._passthrough = tuple(passthrough)
         self._environ = os.environ if environ is None else environ
         self._worker_module = worker_module
         self._grace = terminate_grace_seconds
         self._image_checked = False
-        self._slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-            weakref.WeakKeyDictionary()
-        )
+        self._slots = Slots(concurrency)
 
     def _prepare(
         self,
@@ -491,9 +489,7 @@ class SlimeEpisodeRunner:
         endpoint = await resolve_endpoint(self._endpoints, policy)
         directory = self._prepare(spec, task, policy, endpoint, placements)
         command = self._environment.command([self._environment.python, "-m", self._worker_module, str(directory)], {})
-        # One semaphore per event loop: a campaign runs each gate in its own asyncio.run.
-        slots = self._slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(self._concurrency))
-        async with slots:
+        async with self._slots():
             code = await self._run_worker(command, directory)
         return self._outcome(spec, task, policy, directory, code)
 

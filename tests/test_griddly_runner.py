@@ -212,7 +212,7 @@ def test_by_default_the_match_runs_in_the_integration_s_own_environment(tmp_path
 
     assert runtime_python(INTEGRATION) == str(INTEGRATION / ".venv" / "bin" / "python")
     assert griddly._command == [runtime_python(INTEGRATION), str(INTEGRATION / "scripts/match.py")]
-    assert (sampling._command, sampling._environment, sampling._concurrency) == (griddly._command, {"A": "1"}, 3)
+    assert (sampling._command, sampling._environment, sampling._slots.limit) == (griddly._command, {"A": "1"}, 3)
     assert (sampling._sample, griddly._sample) == (True, False)
     assert sampling.runs_dir == griddly.runs_dir == (tmp_path / "runs").resolve()
 

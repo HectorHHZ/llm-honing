@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from honing.core import CampaignRuleError, HarnessFile, HarnessSpec
+from honing.harness.files import read_harness
 
 AGENT = "craftax_decision"
 CONTROLLER_PATH = "craftax/controller.json"
@@ -67,14 +68,7 @@ def parse_harness(spec: HarnessSpec) -> CraftaxHarness:
 
 
 def load_harness(directory: Path) -> HarnessSpec:
-    """Read the index written by the runner, refusing files outside its directory."""
-    files = []
-    for entry in json.loads((directory / "index.json").read_text()):
-        path = entry["path"]
-        target = (directory / path).resolve()
-        if not target.is_relative_to(directory.resolve()):
-            raise CampaignRuleError("harness_readable", "harness files must stay inside the harness directory")
-        files.append((path, HarnessFile(entry["kind"], target.read_text())))
-    spec = HarnessSpec(AGENT, tuple(files))
+    """The harness the runner wrote into ``directory``, checked."""
+    spec = read_harness(directory, AGENT)
     parse_harness(spec)
     return spec

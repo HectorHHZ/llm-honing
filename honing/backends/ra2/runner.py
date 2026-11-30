@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
-import os
 import uuid
-import weakref
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -23,6 +20,7 @@ from honing.core import (
     Task,
 )
 from honing.harness.endpoints import resolve_endpoint
+from honing.harness.processes import Slots, run_logged
 
 RESULT_FIELDS = ("outcome", "tick", "ended", "truncated", "hash")
 
@@ -78,12 +76,8 @@ class RA2EpisodeRunner:
         self._runs_dir = runs_dir
         self._command = list(command or ["node", str(integration_dir / "integration/laya/run.mjs")])
         self._environment = dict(environment or {})
-        self._concurrency = concurrency
-        # One semaphore per event loop: a campaign calls asyncio.run once per gate, and an
         # asyncio primitive used in one loop cannot be awaited from the next.
-        self._slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-            weakref.WeakKeyDictionary()
-        )
+        self._slots = Slots(concurrency)
         self._question_check = question_check
 
     def check_spec(self, spec: HarnessSpec) -> None:
@@ -142,18 +136,10 @@ class RA2EpisodeRunner:
             f"--out={out}",
             *self._harness_arguments(spec, harness_dir),
         ]
-        loop = asyncio.get_running_loop()
-        slots = self._slots.setdefault(loop, asyncio.Semaphore(self._concurrency))
-        async with slots:
-            with (self._runs_dir / f"{name}.log").open("wb") as log:
-                process = await asyncio.create_subprocess_exec(
-                    *arguments,
-                    cwd=self._integration_dir,
-                    env={**os.environ, **self._environment},
-                    stdout=log,
-                    stderr=asyncio.subprocess.STDOUT,
-                )
-                exit_code = await process.wait()
+        async with self._slots():
+            exit_code = await run_logged(
+                arguments, cwd=self._integration_dir, log=self._runs_dir / f"{name}.log", environment=self._environment
+            )
         result_path = out / "result.json"
         summary: dict[str, object] = {}
         if result_path.exists():

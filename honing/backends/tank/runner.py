@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
-import os
 import random
 import uuid
-import weakref
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -24,6 +21,8 @@ from honing.core import (
     Task,
 )
 from honing.harness.endpoints import resolve_endpoint
+from honing.harness.files import write_harness
+from honing.harness.processes import Slots, run_logged
 
 RESULT_FIELDS = ("winner", "reason", "outcome", "sim_seconds", "self_hits", "shots")
 
@@ -80,14 +79,10 @@ class TankEpisodeRunner:
         self._runs_dir = runs_dir
         self._command = list(command or ["node", str(integration_dir / "scripts/match.mjs")])
         self._environment = dict(environment or {})
-        self._concurrency = concurrency
         self._sample = sample
         self._questions = question_keys(integration_dir)
-        # One semaphore per event loop: a campaign calls asyncio.run once per gate, and an
         # asyncio primitive used in one loop cannot be awaited from the next.
-        self._slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-            weakref.WeakKeyDictionary()
-        )
+        self._slots = Slots(concurrency)
 
     @property
     def suite(self) -> TankSuite:
@@ -106,7 +101,7 @@ class TankEpisodeRunner:
             runs_dir=self._runs_dir,
             command=self._command,
             environment=self._environment,
-            concurrency=self._concurrency,
+            concurrency=self._slots.limit,
             sample=True,
         )
 
@@ -125,7 +120,7 @@ class TankEpisodeRunner:
             runs_dir=self._runs_dir,
             command=[*self._command, f"--controller-fault-file={Path(fault_file).absolute()}"],
             environment=self._environment,
-            concurrency=self._concurrency,
+            concurrency=self._slots.limit,
             sample=self._sample,
         )
 
@@ -133,16 +128,8 @@ class TankEpisodeRunner:
         """Refuse, before any match, a harness the match cannot read."""
         check_spec(spec, self._questions)
 
-    @staticmethod
-    def write_harness(spec: HarnessSpec, directory: Path) -> None:
-        """Every harness file at its path under ``directory``, and ``index.json`` listing them with their kinds."""
-        directory.mkdir(parents=True)
-        for path, file in spec.files:
-            target = directory / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(file.content, encoding="utf-8")
-        index = [{"path": path, "kind": file.kind} for path, file in spec.files]
-        (directory / "index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+    #: Every harness file at its path under the new directory, and ``index.json`` listing them with their kinds.
+    write_harness = staticmethod(write_harness)
 
     def arguments(self, scenario: TankScenario, out: Path, harness_dir: Path) -> list[str]:
         return [
@@ -159,18 +146,10 @@ class TankEpisodeRunner:
 
     async def play(self, arguments: Sequence[str], name: str) -> int:
         """Run one match process within the concurrency cap; its output goes to ``<name>.log``."""
-        loop = asyncio.get_running_loop()
-        slots = self._slots.setdefault(loop, asyncio.Semaphore(self._concurrency))
-        async with slots:
-            with (self._runs_dir / f"{name}.log").open("wb") as log:
-                process = await asyncio.create_subprocess_exec(
-                    *arguments,
-                    cwd=self._integration_dir,
-                    env={**os.environ, **self._environment},
-                    stdout=log,
-                    stderr=asyncio.subprocess.STDOUT,
-                )
-                return await process.wait()
+        async with self._slots():
+            return await run_logged(
+                arguments, cwd=self._integration_dir, log=self._runs_dir / f"{name}.log", environment=self._environment
+            )
 
     async def run(self, spec: HarnessSpec, task: Task, policy: PolicyRef) -> EpisodeOutcome:
         self.check_spec(spec)
