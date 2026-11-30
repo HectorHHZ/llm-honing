@@ -19,6 +19,7 @@ from honing.backends.tank.scenarios import SEATS, TankScenario, build_suite, wri
 from honing.backends.tank.traces import TankTraceSource
 from honing.campaign import ScriptedScheduler
 from honing.core import ContractError, DirectionEditSpec, method_states
+from tests.conftest import require
 from tests.fakes.scheduler import HistoryScheduler
 
 REPO = Path(__file__).resolve().parents[1]
@@ -26,7 +27,7 @@ DRY_RUN = REPO / "configs/e2e/tank_dry_run.json"
 LEVERS = REPO / "configs/e2e/tank_levers_dry_run.json"
 SGLANG = REPO / "configs/e2e/tank_campaign_sglang.json"
 NODE = shutil.which("node")
-# CI's test job sets this on every Python version but one, because its e2e job plays the same config.
+# CI's test job sets this, because its e2e job runs the dry run test.
 SKIP_DRY_RUN = "HONING_SKIP_TANK_DRY_RUN"
 
 sys.path.insert(0, str(REPO / "scripts/e2e"))
@@ -154,11 +155,10 @@ def test_main_reports_a_refused_config_without_a_traceback(tmp_path: Path, capsy
 
 @pytest.mark.integration
 @pytest.mark.slow
-@pytest.mark.skipif(NODE is None, reason="needs Node 22")
-@pytest.mark.skipif(
-    bool(os.environ.get(SKIP_DRY_RUN)), reason=f"{SKIP_DRY_RUN} is set: CI's e2e job plays this config"
-)
+@pytest.mark.skipif(bool(os.environ.get(SKIP_DRY_RUN)), reason=f"{SKIP_DRY_RUN} is set: CI's e2e job runs this test")
 def test_the_dry_run_publishes_the_gepa_harness_and_rolls_back_both_train_moves_on_it(tmp_path: Path) -> None:
+    if NODE is None:
+        require("node", "needs Node 22")
     work = tmp_path / "out"
     assert main(["--config", str(DRY_RUN), "--root", str(REPO), "--work-dir", str(work)]) == 0
 
