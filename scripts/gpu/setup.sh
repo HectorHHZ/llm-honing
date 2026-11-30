@@ -2,8 +2,9 @@
 # Prepare a GPU machine for scripts/gpu/check.sh, from the repository root: setup.sh <env-dir>.
 #
 # Into <env-dir>: Node 22, NanoJev at the revision integrations/ra2/pins.json names, the pinned NanoJev and base
-# weights in a Hugging Face cache, and a Python 3.12 venv with NanoJev's requirements-toy.txt and this checkout of
-# Honing (editable, with its dev extra). Each piece already there is kept, so a second run only reinstalls Honing.
+# weights in a Hugging Face cache, a Python 3.12 venv with NanoJev's requirements-toy.txt and this checkout of
+# Honing (editable, with its dev extra), and the SGLang environment of scripts/setup-sglang.sh. Each piece
+# already there is kept, so a second run only reinstalls Honing.
 # Writes <env-dir>/env.sh, which check.sh's caller sources. Needs uv, git and curl.
 set -euo pipefail
 env_dir=$(mkdir -p "$1" && cd "$1" && pwd)
@@ -25,18 +26,24 @@ git -C "$env_dir/nanojev" checkout -q "$nanojev_revision"
 uv pip install -q -p "$env_dir/venv/bin/python" -r "$env_dir/nanojev/requirements-toy.txt" huggingface_hub
 uv pip install -q -p "$env_dir/venv/bin/python" -e "$root[dev]"
 
-HF_HOME="$env_dir/hf" "$env_dir/venv/bin/python" - <<'PY'
+# Prints the pinned NanoJev's Qwen base, which SGLang serves for check.sh's runner checks.
+qwen=$(HF_HOME="$env_dir/hf" "$env_dir/venv/bin/python" - <<'PY'
 import json
 from huggingface_hub import snapshot_download
 
-for model in json.load(open("integrations/ra2/pins.json"))["nanojevModels"].values():
+models = json.load(open("integrations/ra2/pins.json"))["nanojevModels"]
+for model in models.values():
     snapshot_download(model["repo"], revision=model["revision"])
     snapshot_download(model["base"], revision=model["baseRevision"])
+print(snapshot_download(models["nanojev"]["base"], revision=models["nanojev"]["baseRevision"]))
 PY
+)
+bash scripts/setup-sglang.sh "$env_dir/sglang" > /dev/null
 
 cat > "$env_dir/env.sh" <<ENV
 export PATH="$env_dir/node/bin:$env_dir/venv/bin:\$PATH"
 export HF_HOME="$env_dir/hf" HF_HUB_OFFLINE=1
 export HONING_NANOJEV_SOURCE="$env_dir/nanojev"
+export SGLANG_PYTHON="$env_dir/sglang/bin/python" HONING_SGLANG_CHECKPOINT="$qwen"
 ENV
 echo "ready: source $env_dir/env.sh"
