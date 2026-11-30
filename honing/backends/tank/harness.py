@@ -44,6 +44,16 @@ def seed_harness(integration_dir: Path) -> HarnessSpec:
     )
 
 
+def read_harness(directory: Path) -> HarnessSpec:
+    """The harness in a directory the runner or ``build-harness-faults.py`` wrote: ``index.json`` and its files."""
+    index = json.loads((directory / "index.json").read_text(encoding="utf-8"))
+    files = tuple(
+        (entry["path"], HarnessFile(entry["kind"], (directory / entry["path"]).read_text(encoding="utf-8")))
+        for entry in index
+    )
+    return HarnessSpec(AGENT, files)
+
+
 def question_keys(integration_dir: Path) -> frozenset[str]:
     """Every key a question file must define: the keys of the default."""
     return frozenset(json.loads((integration_dir / "config" / "questions.json").read_text(encoding="utf-8")))
