@@ -1,7 +1,7 @@
 {
  "schema": "honing-exp0-port-v1",
  "what": "Each file below is derived from one source file of the local workspace that collected the Exp 0 v0 releases (or from a git object of this repository). verbatim = byte copy; text = the listed rewrites only; py = the listed rewrites, then the repository's own tools with its pyproject.toml: ruff check --fix (safe fixes), isort --profile=black, black, ruff check --add-noqa (comments only), repeated until clean. The release bundles hold the source files themselves (common-source/, collector-source/).",
- "generated": "2026-11-26 04:48 PST",
+ "generated": "2026-11-29 19:02 PST",
  "tools": {
   "ruff": "ruff 0.17.3",
   "isort": "isort 9.0.2",
@@ -25,17 +25,14 @@
   {
    "path": "integrations/vvvvvv/exp0/v0/PROTOCOL.md",
    "source": "experiments/exp0/20261126_0045_vvvvvv_v0_collection/package/PROTOCOL.md",
-   "source_sha256": "dad4cc115af6d7eebd61cc0c177581a745df19797db916df291a9198eb69e6a4",
+   "source_sha256": "7a61cc13db8c6105ea9af7b16946d9f0e387787f3ad8185a24d415ac86f65bbe",
    "kind": "text",
-   "rewrites": [
-    "doc: neutral wording (no session or account names)"
-   ],
    "note": "the collection's filled package document, adapted to the repository"
   },
   {
    "path": "integrations/vvvvvv/exp0/v0/RESULTS.md",
    "source": "experiments/exp0/20261126_0045_vvvvvv_v0_collection/package/RESULTS.md",
-   "source_sha256": "8d5ea74ae744c74f660c707484ece5e132ef486d7ac4c40f8b2b29283931f116",
+   "source_sha256": "8f139de01afa93ef6822df183ab0e2d763eff604e54d38d42dc0b7fe33d4f852",
    "kind": "text",
    "rewrites": [
     "doc: neutral wording (no session or account names)",
@@ -46,10 +43,9 @@
   {
    "path": "integrations/vvvvvv/exp0/v0/RUNBOOK.md",
    "source": "experiments/exp0/20261126_0045_vvvvvv_v0_collection/package/RUNBOOK.md",
-   "source_sha256": "06d5f4ca667a0f498d9ff09a6b8e32255f655f94ad791dbb34479048af97b1c7",
+   "source_sha256": "6ee02e8d48ab44d3b8af932683a51a5bf528086c835559c3f18234c637d75bbf",
    "kind": "text",
    "rewrites": [
-    "doc: neutral wording (no session or account names)",
     "path: repository layout"
    ],
    "note": "the collection's filled package document, adapted to the repository"
@@ -57,10 +53,11 @@
   {
    "path": "integrations/vvvvvv/exp0/v0/TODO.md",
    "source": "experiments/exp0/20261126_0045_vvvvvv_v0_collection/package/TODO.md",
-   "source_sha256": "756dbf9a704ddbcb25529bafdeb6588b0ac1cd9ea58eba97a9cf41d72cd116dd",
+   "source_sha256": "389d52066af5100d9c730f50f9a6fd67b853f9d4f8ca069cf5622aedb2c68fa3",
    "kind": "text",
    "rewrites": [
-    "doc: neutral wording (no session or account names)"
+    "doc: no trailing whitespace (the repository's pre-commit hook)",
+    "doc: release status after the upload"
    ],
    "note": "the collection's filled package document, adapted to the repository"
   },
@@ -99,11 +96,8 @@
   {
    "path": "integrations/vvvvvv/exp0/v0/cards/PROTOCOL.md",
    "source": "code/exp0/games/vvvvvv/cards/PROTOCOL.md",
-   "source_sha256": "466694a2d300295f074bf06f80896d4d9fccb77101335e12b1449e25af25802f",
+   "source_sha256": "6349a74432aaef56915aaea5b3e73051614029677e49fa50792b3b4b952364c6",
    "kind": "text",
-   "rewrites": [
-    "doc: neutral wording (no session or account names)"
-   ],
    "note": "card template the release driver fills (fill_cards.py)"
   },
   {
@@ -123,10 +117,9 @@
   {
    "path": "integrations/vvvvvv/exp0/v0/cards/RUNBOOK.md",
    "source": "code/exp0/games/vvvvvv/cards/RUNBOOK.md",
-   "source_sha256": "06d5f4ca667a0f498d9ff09a6b8e32255f655f94ad791dbb34479048af97b1c7",
+   "source_sha256": "6ee02e8d48ab44d3b8af932683a51a5bf528086c835559c3f18234c637d75bbf",
    "kind": "text",
    "rewrites": [
-    "doc: neutral wording (no session or account names)",
     "path: repository layout"
    ],
    "note": "card template the release driver fills (fill_cards.py)"
@@ -134,11 +127,8 @@
   {
    "path": "integrations/vvvvvv/exp0/v0/cards/TODO.md",
    "source": "code/exp0/games/vvvvvv/cards/TODO.md",
-   "source_sha256": "d3ff2c57ae56f902a3436ee76df8764fdf4d9a6d5bec916a990ad40279c79647",
+   "source_sha256": "19233dac1dae8986e4ea200048af1240f696181031d7b3e0ff1f7ba6afb5e387",
    "kind": "text",
-   "rewrites": [
-    "doc: neutral wording (no session or account names)"
-   ],
    "note": "card template the release driver fills (fill_cards.py)"
   },
   {

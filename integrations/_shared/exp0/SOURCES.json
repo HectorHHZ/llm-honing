@@ -1,7 +1,7 @@
 {
  "schema": "honing-exp0-port-v1",
  "what": "Each file below is derived from one source file of the local workspace that collected the Exp 0 v0 releases (or from a git object of this repository). verbatim = byte copy; text = the listed rewrites only; py = the listed rewrites, then the repository's own tools with its pyproject.toml: ruff check --fix (safe fixes), isort --profile=black, black, ruff check --add-noqa (comments only), repeated until clean. The release bundles hold the source files themselves (common-source/, collector-source/).",
- "generated": "2026-11-26 05:08 PST",
+ "generated": "2026-11-29 18:22 PST",
  "tools": {
   "ruff": "ruff 0.17.3",
   "isort": "isort 9.0.2",
@@ -17,10 +17,9 @@
   {
    "path": "integrations/_shared/exp0/CONTRACT.md",
    "source": "code/exp0/common/CONTRACT.md",
-   "source_sha256": "277914a47ddb3c67c6c495f8990a9b4517400b4c795dc37e2e3ad1748494ee49",
+   "source_sha256": "c31e27b5bbe017debe816df63af90d054b4a75d94dd76c839caa4ccab8d13fc0",
    "kind": "text",
    "rewrites": [
-    "doc: neutral wording (no session roles or account owner)",
     "doc: no local service ports or internal session names",
     "path: no local absolute path",
     "path: repository layout"
@@ -195,10 +194,9 @@
   {
    "path": "integrations/_shared/exp0/templates/RUNBOOK.md",
    "source": "code/exp0/common/templates/RUNBOOK.md",
-   "source_sha256": "4c5442fcf0704222992470d78006c5966068e3f93f40118bae07069c350270ea",
+   "source_sha256": "f64f5aabb7b6707527776c387b6c4db312052eff8a4c1040b9c3678713045c6a",
    "kind": "text",
    "rewrites": [
-    "doc: neutral wording (no session roles or account owner)",
     "path: repository layout"
    ]
   },

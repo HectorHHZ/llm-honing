@@ -1,7 +1,7 @@
 {
  "schema": "honing-exp0-port-v1",
  "what": "Each file below is derived from one source file of the local workspace that collected the Exp 0 v0 releases (or from a git object of this repository). verbatim = byte copy; text = the listed rewrites only; py = the listed rewrites, then the repository's own tools with its pyproject.toml: ruff check --fix (safe fixes), isort --profile=black, black, ruff check --add-noqa (comments only), repeated until clean. The release bundles hold the source files themselves (common-source/, collector-source/).",
- "generated": "2026-11-26 04:42 PST",
+ "generated": "2026-11-29 19:02 PST",
  "tools": {
   "ruff": "ruff 0.17.3",
   "isort": "isort 9.0.2",
@@ -74,20 +74,16 @@
   {
    "path": "integrations/hollow-knight-forestdango/exp0/v0/PROTOCOL.md",
    "source": "experiments/exp0/20261126_0045_hk_v0_collection/package/PROTOCOL.md",
-   "source_sha256": "92125ab075cf94f7f446184236c2408ae0aad9c53e15ae8eb5a235104c7eea14",
+   "source_sha256": "897cb349072b28bccc2efd3187a9757ba86785ba5cbdeb44ee18507dbedb1aa6",
    "kind": "text",
-   "rewrites": [
-    "doc: neutral wording (no session or account names)"
-   ],
    "note": "the collection's filled package document, adapted to the repository"
   },
   {
    "path": "integrations/hollow-knight-forestdango/exp0/v0/RESULTS.md",
    "source": "experiments/exp0/20261126_0045_hk_v0_collection/package/RESULTS.md",
-   "source_sha256": "ea16f229803668c4962b072abda0fa33e5811cb348b0526bf910b5eae53a2679",
+   "source_sha256": "31f21511dd74b2cef3fdfe129441a33f63de2235dcdaca5d0f893a2823e402fd",
    "kind": "text",
    "rewrites": [
-    "doc: neutral wording (no session or account names)",
     "path: repository layout"
    ],
    "note": "the collection's filled package document, adapted to the repository"
@@ -95,10 +91,9 @@
   {
    "path": "integrations/hollow-knight-forestdango/exp0/v0/RUNBOOK.md",
    "source": "experiments/exp0/20261126_0045_hk_v0_collection/package/RUNBOOK.md",
-   "source_sha256": "522d7dbec4d653ba2c95a27bbb3c572dace5b196c26b087bbd8248c420d9b6c6",
+   "source_sha256": "462a1d67cac341c443a9c3624b5bddea058bba7e5441033f79705de64b400c98",
    "kind": "text",
    "rewrites": [
-    "doc: neutral wording (no session or account names)",
     "path: repository layout"
    ],
    "note": "the collection's filled package document, adapted to the repository"
@@ -106,10 +101,11 @@
   {
    "path": "integrations/hollow-knight-forestdango/exp0/v0/TODO.md",
    "source": "experiments/exp0/20261126_0045_hk_v0_collection/package/TODO.md",
-   "source_sha256": "5e276364e32bff02a1f5193163b701356657586ae596464ef1c10f7099018737",
+   "source_sha256": "53ae4f3cb81378c02aed122d06a0b5fc817d6139f2fbb3035d2bf800cdf4df51",
    "kind": "text",
    "rewrites": [
-    "doc: neutral wording (no session or account names)"
+    "doc: no trailing whitespace (the repository's pre-commit hook)",
+    "doc: release status after the upload"
    ],
    "note": "the collection's filled package document, adapted to the repository"
   },
@@ -143,11 +139,8 @@
   {
    "path": "integrations/hollow-knight-forestdango/exp0/v0/cards/PROTOCOL.md",
    "source": "code/exp0/hk_v9/cards/PROTOCOL.md",
-   "source_sha256": "5259ed1133f14ac89cdfe16e0f953560f69837dfa029473dab6893dcec1da748",
+   "source_sha256": "29b582e5634d135861a67fe000d79be49b31f1686dc43c096ba3a1e55fc258cf",
    "kind": "text",
-   "rewrites": [
-    "doc: neutral wording (no session or account names)"
-   ],
    "note": "card template the release driver fills (fill_cards.py)"
   },
   {
@@ -167,10 +160,9 @@
   {
    "path": "integrations/hollow-knight-forestdango/exp0/v0/cards/RUNBOOK.md",
    "source": "code/exp0/hk_v9/cards/RUNBOOK.md",
-   "source_sha256": "ea84a2c75410cf77d645878fbd54121762946515b49d0278ad4ce5098f977148",
+   "source_sha256": "c61c54ce5a02c1b2cdbf1fd5bfb7061846ed14616b0300deb9b2d7a2bd337fea",
    "kind": "text",
    "rewrites": [
-    "doc: neutral wording (no session or account names)",
     "path: repository layout"
    ],
    "note": "card template the release driver fills (fill_cards.py)"
@@ -178,11 +170,8 @@
   {
    "path": "integrations/hollow-knight-forestdango/exp0/v0/cards/TODO.md",
    "source": "code/exp0/hk_v9/cards/TODO.md",
-   "source_sha256": "12177820b3c3dae29e8d4fab213593197b9adba2682b576e5702cbd0e845c77b",
+   "source_sha256": "2faa72cfbab6388a6cc16b67242355bdc8ceffeb94f1529643165dfc49ca589b",
    "kind": "text",
-   "rewrites": [
-    "doc: neutral wording (no session or account names)"
-   ],
    "note": "card template the release driver fills (fill_cards.py)"
   },
   {
