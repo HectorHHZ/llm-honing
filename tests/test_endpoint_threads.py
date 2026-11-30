@@ -572,7 +572,7 @@ from honing.harness.endpoints import resolve_endpoint
 from tests.test_sglang_serving import policy, write_checkpoint
 
 def start(checkpoint, key, gpu, stack):
-    print("starting", flush=True)
+    print("starting", time.time(), flush=True)
     time.sleep(60)  # a cold start
     return StartedServer("http://m/v1", "http://m/health", lambda: False)
 
@@ -588,13 +588,17 @@ with SGLangPolicyEndpoints(ServingSettings(python=Path("python"), gpus=("0",)), 
 
 @pytest.mark.functional
 def test_a_ctrl_c_during_a_cold_start_exits_without_waiting_for_it(tmp_path: Path) -> None:
+    # Timed from the start of the cold start, so a slow import on a loaded machine does not count.
     try:
         done = subprocess.run(
-            [sys.executable, "-c", CTRL_C, str(tmp_path)], cwd=REPO, capture_output=True, text=True, timeout=15
+            [sys.executable, "-c", CTRL_C, str(tmp_path)], cwd=REPO, capture_output=True, text=True, timeout=120
         )
     except subprocess.TimeoutExpired:
         pytest.fail("the process waited for the start")
-    assert "starting" in done.stdout and "KeyboardInterrupt" in done.stderr, done.stderr
+    ended = time.time()
+    assert done.stdout.startswith("starting ") and "KeyboardInterrupt" in done.stderr, done.stderr
+    # The start sleeps 60 s, so an exit within 20 s of it did not wait for it.
+    assert ended - float(done.stdout.split()[1]) < 20
 
 
 # A server outlives the event loop that resolved it (acceptance 2). die_with_parent works on Linux only.
