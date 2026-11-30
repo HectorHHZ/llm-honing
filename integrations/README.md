@@ -171,7 +171,9 @@ Griddly's `source/` snapshot contains the selected backend modules and runtime
 modules under `source/integration/`. `adapter_sha256` covers every snapshot
 name and file. REA-Issac's runtime fingerprint covers its selected backend
 modules under `adapter/`, plus `engine.py`, `policy.py` and `source_facts.json`
-from the game directory. Both audits still reject changed play/audit code.
+from the game directory. Both also cover the two modules every game's match
+shares, `honing/backends/match_files.py` and `honing/harness/files.py`, under
+`shared/`. Both audits still reject changed play/audit code.
 Changing or removing compatibility imports does not invalidate recordings.
 
 ### Existing recordings and training demonstrations

@@ -117,7 +117,17 @@ select = [
     "LOG",     # flake8-logging
     "N",       # pep8-naming
     "RUF",     # ruff
+    "C90",     # mccabe: no function a reader cannot hold in their head
+    "PLR0912", # too many branches
+    "PLR0915", # too many statements
 ]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.pylint]
+max-branches = 12
+max-statements = 50
 
 [tool.ruff.lint.per-file-ignores]
 # Diagram sources set the matplotlib backend before importing pyplot, which
@@ -127,6 +137,23 @@ select = [
 # datasets: they import after their sys.path set-up and keep long strings.
 "integrations/**/exp0/**/*.py" = ["E402", "E501"]
 "tests/test_exp0_*.py" = ["E402", "E501"]
+# The size limits cover honing/ and scripts/. Each file below still has a function over them (#268), and its
+# line goes when that function is split.
+"integrations/**/*.py" = ["C90", "PLR0912", "PLR0915"]
+"tests/**/*.py" = ["C90", "PLR0912", "PLR0915"]
+"honing/backends/jev/djev.py" = ["C90", "PLR0912", "PLR0915"]
+"honing/backends/jev/server.py" = ["C90", "PLR0912", "PLR0915"]
+"honing/backends/jev/trainer.py" = ["C90", "PLR0912", "PLR0915"]
+"honing/backends/slime/agent_runner.py" = ["C90", "PLR0912", "PLR0915"]
+"honing/backends/slime/agent_worker.py" = ["C90", "PLR0912", "PLR0915"]
+"honing/backends/weight_edit.py" = ["C90", "PLR0912", "PLR0915"]
+"honing/e2e/conformance.py" = ["C90", "PLR0912", "PLR0915"]
+"honing/e2e/gepa_live.py" = ["C90", "PLR0912", "PLR0915"]
+"honing/e2e/tracking.py" = ["C90", "PLR0912", "PLR0915"]
+"honing/e2e/trainer_conformance.py" = ["C90", "PLR0912", "PLR0915"]
+"scripts/e2e/check_campaign.py" = ["C90", "PLR0912", "PLR0915"]
+"scripts/e2e/slime_rollouts.py" = ["C90", "PLR0912", "PLR0915"]
+"scripts/e2e/slime_train_step.py" = ["C90", "PLR0912", "PLR0915"]
 
 [tool.mypy]
 python_version = "3.10"
