@@ -143,7 +143,6 @@ max-statements = 50
 "tests/**/*.py" = ["C90", "PLR0912", "PLR0915"]
 "honing/backends/jev/djev.py" = ["C90", "PLR0912", "PLR0915"]
 "honing/backends/jev/server.py" = ["C90", "PLR0912", "PLR0915"]
-"honing/backends/jev/trainer.py" = ["C90", "PLR0912", "PLR0915"]
 "honing/backends/slime/agent_runner.py" = ["C90", "PLR0912", "PLR0915"]
 "honing/backends/slime/agent_worker.py" = ["C90", "PLR0912", "PLR0915"]
 "scripts/e2e/slime_rollouts.py" = ["C90", "PLR0912", "PLR0915"]
