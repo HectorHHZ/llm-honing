@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import random
 import sys
@@ -11,20 +12,18 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from honing.backends.griddly.harness import load_harness, parse_harness, seed_harness, write_harness
+from honing.backends.griddly.harness import GriddlyHarness, load_harness, parse_harness, seed_harness, write_harness
 from honing.backends.griddly.model import DecisionClient, baseline, make_request, validate_reply
 from honing.backends.griddly.scenarios import GriddlyScenario
 from honing.backends.griddly.source import adapter_sha256, source_files
-from honing.core import CampaignRuleError, HarnessSpec
+from honing.backends.match_files import Lines, reports_errors, write_json
+from honing.core import HarnessSpec
 from integrations.griddly import engine as game_engine
 from integrations.griddly.catalog import ACTIONS, GAME, GAME_SHA256, PROTOCOL
 from integrations.griddly.engine import GriddlyEngine, canonical, runtime_versions
 
 FORMAT = "griddly-match-v1"
-
-
-def write_json(path: Path, value: object) -> None:
-    path.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+POLICIES = ("random", "baseline", "teacher", "actions", "model")
 
 
 def history_entry(action: str, frame: dict[str, Any]) -> dict[str, Any]:
@@ -41,6 +40,166 @@ def summary(frame: dict[str, Any], reward: float) -> dict[str, Any]:
     }
 
 
+def run_kind(policy: str, sample: bool) -> str:
+    """What the run is, as its manifest says: a rollout samples the model, an evaluation takes its top choice."""
+    if sample:
+        return "rollout"
+    if policy == "model":
+        return "evaluation"
+    return "teacher-demonstration" if policy == "teacher" else "scripted"
+
+
+def is_forced(frame: dict[str, Any]) -> bool:
+    """Only one legal action, so nobody is asked."""
+    return len(frame["legal_actions"]) == 1
+
+
+def request_for(
+    frame: dict[str, Any],
+    policy: str,
+    scenario: GriddlyScenario,
+    harness: GriddlyHarness,
+    history: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """The decision request at ``frame``: the model answers it, and a teacher run keeps it as the label's input."""
+    if is_forced(frame) or policy not in ("model", "teacher"):
+        return None
+    return make_request(frame, scenario, harness, history)
+
+
+def pick(
+    frame: dict[str, Any],
+    policy: str,
+    rng: random.Random,
+    *,
+    request: dict[str, Any] | None = None,
+    reply: dict[str, Any] | None = None,
+    sample: bool = False,
+    scripted: str | None = None,
+) -> str:
+    """The action the controller takes at ``frame``. The audit calls this again on the recorded replies."""
+    if policy == "actions":
+        assert scripted is not None
+        return scripted
+    if is_forced(frame):
+        return frame["legal_actions"][0]
+    if policy == "model":
+        assert request is not None and reply is not None
+        probabilities = validate_reply(request, reply)
+        if sample:
+            return rng.choices(list(probabilities), weights=list(probabilities.values()))[0]
+        return reply["answers"]["action"]["choice"]
+    if policy in ("baseline", "teacher"):
+        return baseline(frame)
+    return rng.choice(frame["legal_actions"])
+
+
+def check_settings(
+    scenario: GriddlyScenario,
+    policy: str,
+    policy_seed: int,
+    decision_server: str | None,
+    actions: tuple[str, ...],
+    sample: bool,
+) -> None:
+    if policy not in POLICIES:
+        raise ValueError("unknown policy")
+    if (policy == "model") != (decision_server is not None) or (sample and policy != "model"):
+        raise ValueError("only model play takes a server and can sample")
+    if type(policy_seed) is not int or not 0 <= policy_seed < 2**32:
+        raise ValueError("policy_seed must be uint32")
+    if policy == "actions" and (len(actions) < scenario.max_steps or any(a not in ACTIONS for a in actions)):
+        raise ValueError("prescribed actions must cover the budget and use native names")
+    if policy != "actions" and actions:
+        raise ValueError("prescribed actions require policy=actions")
+
+
+def snapshot_source(directory: Path) -> None:
+    """Copy the code that plays and audits the run next to it, so an audit can tell when that code changed."""
+    directory.mkdir()
+    for name, path in source_files().items():
+        target = directory / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(path.read_bytes())
+
+
+class Video:
+    """``replay.mp4``: one frame after the reset and one after every step."""
+
+    def __init__(self, path: Path, first: Any) -> None:
+        imageio = importlib.import_module("imageio.v2")
+        self._writer = imageio.get_writer(path, fps=10, codec="libx264", macro_block_size=1)
+        self._writer.append_data(first)
+
+    def add(self, pixels: Any) -> None:
+        self._writer.append_data(pixels)
+
+    def close(self) -> None:
+        self._writer.close()
+
+
+class Play:
+    """One level played to its end, every frame into ``steps.jsonl`` and every decision into ``decisions.jsonl``."""
+
+    def __init__(
+        self,
+        scenario: GriddlyScenario,
+        harness: GriddlyHarness,
+        policy: str,
+        rng: random.Random,
+        client: DecisionClient | None,
+        sample: bool,
+        actions: tuple[str, ...],
+    ) -> None:
+        self.scenario, self.harness, self.policy, self.rng = scenario, harness, policy, rng
+        self.client, self.sample, self.actions = client, sample, actions
+        self.history: list[dict[str, Any]] = []
+
+    def through(self, engine: GriddlyEngine, out: Path, record_video: bool) -> tuple[dict[str, Any], float]:
+        """The last frame and the total reward."""
+        with Lines(out / "steps.jsonl", canonical) as steps, Lines(out / "decisions.jsonl", canonical) as decisions:
+            frame, reward = engine.reset(), 0.0
+            steps.write({"event": "reset", "frame": frame})
+            video = Video(out / "replay.mp4", engine.pixels()) if record_video else None
+            try:
+                while frame["status"] == "running":
+                    before, tick = frame, time.perf_counter()
+                    action, request, reply = self.decide(frame)
+                    latency_ms = (time.perf_counter() - tick) * 1000
+                    frame = engine.step(action)
+                    reward += frame["reward"]
+                    decisions.write(
+                        {
+                            "step": before["step"],
+                            "before_frame_hash": before["frame_hash"],
+                            "request": request,
+                            "response": reply,
+                            "chosen": {"action": action},
+                            "applied": action,
+                            "forced_action": is_forced(before),
+                            "decision_ms": latency_ms,
+                        }
+                    )
+                    steps.write({"event": "step", "action": action, "frame": frame})
+                    self.history.append(history_entry(action, frame))
+                    if video is not None:
+                        video.add(engine.pixels())
+            finally:
+                if video is not None:
+                    video.close()
+        return frame, reward
+
+    def decide(self, frame: dict[str, Any]) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
+        """The action, with the request it answers and the model's reply when there was one."""
+        request = request_for(frame, self.policy, self.scenario, self.harness, self.history)
+        reply = self.client.decide(request) if self.client is not None and request is not None else None
+        scripted = self.actions[frame["step"]] if self.policy == "actions" else None
+        action = pick(
+            frame, self.policy, self.rng, request=request, reply=reply, sample=self.sample, scripted=scripted
+        )
+        return action, request, reply
+
+
 def run_match(
     scenario: GriddlyScenario,
     out: Path,
@@ -54,28 +213,14 @@ def run_match(
     sample: bool = False,
     record_video: bool = False,
 ) -> dict[str, Any]:
-    if policy not in ("random", "baseline", "teacher", "actions", "model"):
-        raise ValueError("unknown policy")
-    if (policy == "model") != (decision_server is not None) or (sample and policy != "model"):
-        raise ValueError("only model play takes a server and can sample")
-    if type(policy_seed) is not int or not 0 <= policy_seed < 2**32:
-        raise ValueError("policy_seed must be uint32")
-    if policy == "actions" and (len(actions) < scenario.max_steps or any(a not in ACTIONS for a in actions)):
-        raise ValueError("prescribed actions must cover the budget and use native names")
-    if policy != "actions" and actions:
-        raise ValueError("prescribed actions require policy=actions")
+    """Play one level into the new directory ``out``: its manifest, every frame and decision, then the result."""
+    check_settings(scenario, policy, policy_seed, decision_server, actions, sample)
     out.mkdir(parents=True, exist_ok=False)
-    writer: Any = None
     started = time.perf_counter()
-    try:
+    with reports_errors(out):
         harness = parse_harness(spec)
         write_harness(spec, out / "harness")
-        source = out / "source"
-        source.mkdir()
-        for name, path in source_files().items():
-            target = source / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(path.read_bytes())
+        snapshot_source(out / "source")
         client = DecisionClient(decision_server) if decision_server is not None else None
         manifest = {
             "format": FORMAT,
@@ -86,11 +231,7 @@ def run_match(
             "scenario": scenario.record(),
             "runtime": runtime_versions(),
             "controller": policy,
-            "kind": (
-                "rollout"
-                if sample
-                else "evaluation" if client else "teacher-demonstration" if policy == "teacher" else "scripted"
-            ),
+            "kind": run_kind(policy, sample),
             "sample": sample,
             "policy_seed": policy_seed,
             "policy_checksum": policy_checksum,
@@ -102,86 +243,12 @@ def run_match(
             "clock": "one native step per action; inference does not advance game time",
         }
         write_json(out / "manifest.json", manifest)
-        with (
-            GriddlyEngine(scenario, render=record_video) as engine,
-            (out / "steps.jsonl").open("x", encoding="utf-8") as steps,
-            (out / "decisions.jsonl").open("x", encoding="utf-8") as decisions,
-        ):
-
-            def record(stream: Any, row: dict[str, Any]) -> None:
-                stream.write(canonical(row) + "\n")
-                stream.flush()
-
-            frame = engine.reset()
-            record(steps, {"event": "reset", "frame": frame})
-            if record_video:
-                imageio = __import__("imageio.v2", fromlist=["get_writer"])
-                writer = imageio.get_writer(out / "replay.mp4", fps=10, codec="libx264", macro_block_size=1)
-                writer.append_data(engine.pixels())
-            rng, total_reward = random.Random(policy_seed), 0.0
-            history: list[dict[str, Any]] = []
-            while frame["status"] == "running":
-                before, request, reply = frame, None, None
-                forced = len(frame["legal_actions"]) == 1
-                tick = time.perf_counter()
-                if client and not forced:
-                    request = make_request(frame, scenario, harness, history)
-                    reply = client.decide(request)
-                    probabilities = validate_reply(request, reply)
-                    action = (
-                        rng.choices(list(probabilities), weights=list(probabilities.values()))[0]
-                        if sample
-                        else reply["answers"]["action"]["choice"]
-                    )
-                elif policy == "actions":
-                    action = actions[frame["step"]]
-                elif forced:
-                    action = frame["legal_actions"][0]
-                elif policy in ("baseline", "teacher"):
-                    action = baseline(frame)
-                    if policy == "teacher":
-                        request = make_request(frame, scenario, harness, history)
-                else:
-                    action = rng.choice(frame["legal_actions"])
-                latency_ms = (time.perf_counter() - tick) * 1000
-                frame = engine.step(action)
-                total_reward += frame["reward"]
-                record(
-                    decisions,
-                    {
-                        "step": before["step"],
-                        "before_frame_hash": before["frame_hash"],
-                        "request": request,
-                        "response": reply,
-                        "chosen": {"action": action},
-                        "applied": action,
-                        "forced_action": forced,
-                        "decision_ms": latency_ms,
-                    },
-                )
-                record(steps, {"event": "step", "action": action, "frame": frame})
-                history.append(history_entry(action, frame))
-                if writer is not None:
-                    writer.append_data(engine.pixels())
-            result = {**summary(frame, total_reward), "elapsed_seconds": time.perf_counter() - started}
-            if writer is not None:
-                writer.close()
-                writer = None
+        play = Play(scenario, harness, policy, random.Random(policy_seed), client, sample, actions)
+        with GriddlyEngine(scenario, render=record_video) as engine:
+            frame, reward = play.through(engine, out, record_video)
+            result = {**summary(frame, reward), "elapsed_seconds": time.perf_counter() - started}
             write_json(out / "result.json", result)
             return result
-    except (Exception, KeyboardInterrupt) as error:
-        write_json(
-            out / "error.json",
-            {
-                "kind": "harness" if isinstance(error, CampaignRuleError) else "match",
-                "status": "interrupted" if isinstance(error, KeyboardInterrupt) else "error",
-                "error": f"{type(error).__name__}: {error}",
-            },
-        )
-        raise
-    finally:
-        if writer is not None:
-            writer.close()
 
 
 def main(argv: list[str] | None = None) -> None:

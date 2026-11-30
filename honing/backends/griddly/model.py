@@ -58,29 +58,39 @@ def validate_reply(request: dict[str, Any], reply: dict[str, Any]) -> dict[str, 
     ):
         raise ValueError("model did not preserve complete decision context")
     for key, question in request["questions"].items():
-        entry = audit[key]
-        if not isinstance(entry, dict) or entry.get("stateTruncated") is not False:
-            raise ValueError("model token audit must explicitly preserve every question's context")
-        if type(entry.get("options")) is not int or entry["options"] != len(question["criteria"]):
-            raise ValueError("model token audit does not cover the offered options")
-        # DJEV reports unavailable state counts as null; missing fields are not an audit.
-        counts = ("stateTokens", "stateRoom", "inputTokens")
-        if any(field not in entry for field in counts):
-            raise ValueError("model token audit is missing token counts")
-        for field in (*counts, "maxInputTokens"):
-            value = entry.get(field)
-            if value is not None and (type(value) is not int or value < 0):
-                raise ValueError("model token audit counts must be nonnegative integers or null")
-        size, room, total = (entry[field] for field in counts)
-        limit = entry.get("maxInputTokens")
-        if (
-            (size is not None and room is not None and size > room)
-            or (size is not None and total is not None and size > total)
-            or (total is not None and limit is not None and total > limit)
-            or (room is not None and limit is not None and room > limit)
-            or (reply["stateText"] and any(value == 0 for value in (size, room, total, limit)))
-        ):
+        check_token_audit(audit[key], len(question["criteria"]), has_state=bool(reply["stateText"]))
+    return action_probabilities(request, reply)
+
+
+#: The token counts of one question's audit. DJEV reports one it cannot count as null.
+COUNTS = ("stateTokens", "stateRoom", "inputTokens")
+
+
+def check_token_audit(entry: Any, options: int, *, has_state: bool) -> None:
+    """One question's token audit says its whole state and every option reached the model."""
+    if not isinstance(entry, dict) or entry.get("stateTruncated") is not False:
+        raise ValueError("model token audit must explicitly preserve every question's context")
+    if type(entry.get("options")) is not int or entry["options"] != options:
+        raise ValueError("model token audit does not cover the offered options")
+    # A missing field is not an audit, while null is a count the server could not take.
+    if any(field not in entry for field in COUNTS):
+        raise ValueError("model token audit is missing token counts")
+    for field in (*COUNTS, "maxInputTokens"):
+        value = entry.get(field)
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError("model token audit counts must be nonnegative integers or null")
+    size, room, total = (entry[field] for field in COUNTS)
+    limit = entry.get("maxInputTokens")
+    # Each pair is (smaller, larger) and holds when both are known: the state fits its room and the input.
+    for smaller, larger in ((size, room), (size, total), (total, limit), (room, limit)):
+        if smaller is not None and larger is not None and smaller > larger:
             raise ValueError("model token audit contradicts complete decision context")
+    if has_state and any(value == 0 for value in (size, room, total, limit)):
+        raise ValueError("model token audit contradicts complete decision context")
+
+
+def action_probabilities(request: dict[str, Any], reply: dict[str, Any]) -> dict[str, float]:
+    """The reply's probability for every legal action, normalized, once its choice is the most likely one."""
     answers = reply.get("answers")
     if not isinstance(answers, dict) or set(answers) != {"action"} or not isinstance(answers["action"], dict):
         raise ValueError("model returned incomplete answers")

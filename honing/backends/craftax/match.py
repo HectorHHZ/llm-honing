@@ -11,19 +11,16 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from honing.backends.craftax.harness import load_harness, parse_harness, seed_harness
+from honing.backends.craftax.harness import CraftaxHarness, load_harness, parse_harness, seed_harness
 from honing.backends.craftax.model import DecisionClient, make_request
 from honing.backends.craftax.scenarios import CraftaxScenario
-from honing.core import CampaignRuleError, HarnessSpec
+from honing.backends.match_files import Lines, progress, reports_errors, write_json
+from honing.core import HarnessSpec
 from integrations.craftax import engine as game_engine
 from integrations.craftax.catalog import ACTIONS, DEFAULT_GOALS, PROTOCOL
 from integrations.craftax.engine import CraftaxEngine, runtime_versions
 
 FORMAT = "craftax-match-v1"
-
-
-def write_json(path: Path, value: object) -> None:
-    path.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
 
 
 def summary(frame: dict[str, Any], reward: float) -> dict[str, Any]:
@@ -60,6 +57,103 @@ class Video:
             self._imageio.imwrite(self._out / "last-frame.png", self._last)
 
 
+def check_settings(
+    scenario: CraftaxScenario,
+    policy: str,
+    policy_seed: int,
+    decision_server: str | None,
+    actions: tuple[str, ...],
+    video_fps: int,
+) -> None:
+    if policy not in ("random", "actions", "model"):
+        raise ValueError("unknown controller")
+    if (policy == "model") != (decision_server is not None):
+        raise ValueError("only policy=model requires decision-server")
+    if type(policy_seed) is not int or not 0 <= policy_seed < 2**32:
+        raise ValueError("policy_seed must be uint32")
+    if type(video_fps) is not int or not 1 <= video_fps <= 60:
+        raise ValueError("video_fps must be in 1..60")
+    if policy == "actions" and (len(actions) < scenario.max_steps or any(a not in ACTIONS for a in actions)):
+        raise ValueError("the action sequence must contain valid names and cover max_steps")
+    if policy != "actions" and actions:
+        raise ValueError("an action sequence requires policy=actions")
+
+
+def history_entry(action: str, frame: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "action": action,
+        "reward": frame["reward"],
+        "health": frame["observation"]["player"]["health"],
+        "achievements": frame["achievements"],
+    }
+
+
+class Play:
+    """One game played to its end, every frame into ``steps.jsonl`` and every decision into ``decisions.jsonl``."""
+
+    def __init__(
+        self,
+        scenario: CraftaxScenario,
+        harness: CraftaxHarness,
+        policy: str,
+        rng: random.Random,
+        client: DecisionClient | None,
+        actions: tuple[str, ...],
+    ) -> None:
+        self.scenario, self.harness, self.policy, self.rng = scenario, harness, policy, rng
+        self.client, self.actions = client, actions
+        self.history: list[dict[str, Any]] = []
+
+    def through(
+        self, engine: CraftaxEngine, out: Path, video_fps: int | None, started: float
+    ) -> tuple[dict[str, Any], float]:
+        """The last frame and the total reward. ``video_fps`` is None for a run without video."""
+        with Lines(out / "steps.jsonl") as steps, Lines(out / "decisions.jsonl") as decisions:
+            frame, reward = engine.reset(), 0.0
+            steps.write({"event": "reset", "frame": frame})
+            video = Video(out, video_fps) if video_fps is not None else None
+            try:
+                if video is not None:
+                    video.append(engine.pixels())
+                while frame["status"] == "running":
+                    before, tick = frame, time.perf_counter()
+                    action, request, response = self.decide(frame)
+                    latency_ms = (time.perf_counter() - tick) * 1000
+                    frame = engine.step(action)
+                    reward += frame["reward"]
+                    decisions.write(
+                        {
+                            "step": before["step"],
+                            "before_frame_hash": before["frame_hash"],
+                            "request": request,
+                            "response": response,
+                            "chosen": {"action": action},
+                            "decision_ms": latency_ms,
+                        }
+                    )
+                    steps.write({"event": "step", "action": action, "frame": frame})
+                    self.history.append(history_entry(action, frame))
+                    if video is not None:
+                        video.append(engine.pixels())
+                    if frame["step"] == 1 or frame["step"] % 50 == 0 or frame["status"] != "running":
+                        elapsed = time.perf_counter() - started
+                        progress(step=frame["step"], status=frame["status"], reward=reward, elapsed_seconds=elapsed)
+            finally:
+                if video is not None:
+                    video.close()
+        return frame, reward
+
+    def decide(self, frame: dict[str, Any]) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
+        """The action, with the model's request and reply when the model chose it."""
+        if self.client is not None:
+            request = make_request(frame, self.scenario, self.harness, self.history)
+            action, response = self.client.decide(request)
+            return action, request, response
+        if self.policy == "actions":
+            return self.actions[frame["step"]], None, None
+        return self.rng.choices(("LEFT", "RIGHT", "UP", "DOWN", "DO"), weights=(1, 1, 1, 1, 3))[0], None, None
+
+
 def run_match(
     scenario: CraftaxScenario,
     out: Path,
@@ -74,24 +168,12 @@ def run_match(
     policy_checksum: str | None = None,
 ) -> dict[str, Any]:
     """No model failure substitutes a scripted action. Every run gets a new directory."""
-    if policy not in ("random", "actions", "model"):
-        raise ValueError("unknown controller")
-    if (policy == "model") != (decision_server is not None):
-        raise ValueError("only policy=model requires decision-server")
-    if type(policy_seed) is not int or not 0 <= policy_seed < 2**32:
-        raise ValueError("policy_seed must be uint32")
-    if type(video_fps) is not int or not 1 <= video_fps <= 60:
-        raise ValueError("video_fps must be in 1..60")
-    if policy == "actions" and (len(actions) < scenario.max_steps or any(a not in ACTIONS for a in actions)):
-        raise ValueError("the action sequence must contain valid names and cover max_steps")
-    if policy != "actions" and actions:
-        raise ValueError("an action sequence requires policy=actions")
+    check_settings(scenario, policy, policy_seed, decision_server, actions, video_fps)
     out.mkdir(parents=True, exist_ok=False)
-    started, video = time.perf_counter(), None
-    try:
+    started = time.perf_counter()
+    with reports_errors(out):
         harness = parse_harness(spec)
         client = DecisionClient(decision_server) if decision_server is not None else None
-        health = client.health() if client else None
         manifest = {
             "format": FORMAT,
             "protocol": PROTOCOL,
@@ -104,96 +186,18 @@ def run_match(
             "harness": list(harness.files),
             "spec_id": spec.spec_id,
             "policy_checksum": policy_checksum,
-            "model": health,
+            "model": client.health() if client else None,
             "record_video": record_video,
             "video_fps": video_fps,
             "clock": "turn-based; exactly one engine step per action; no advancement during inference",
         }
         write_json(out / "manifest.json", manifest)
-        with (
-            CraftaxEngine(scenario) as engine,
-            (out / "steps.jsonl").open("x") as steps,
-            (out / "decisions.jsonl").open("x") as decisions,
-        ):
-            frame = engine.reset()
-
-            def record(stream: Any, row: dict[str, Any]) -> None:
-                stream.write(json.dumps(row, sort_keys=True, allow_nan=False) + "\n")
-                stream.flush()
-
-            record(steps, {"event": "reset", "frame": frame})
-            if record_video:
-                video = Video(out, video_fps)
-                video.append(engine.pixels())
-            rng, total_reward = random.Random(policy_seed), 0.0
-            history: list[dict[str, Any]] = []
-            while frame["status"] == "running":
-                before, request, response = frame, None, None
-                tick = time.perf_counter()
-                if client:
-                    request = make_request(frame, scenario, harness, history)
-                    action, response = client.decide(request)
-                elif policy == "actions":
-                    action = actions[frame["step"]]
-                else:
-                    action = rng.choices(("LEFT", "RIGHT", "UP", "DOWN", "DO"), weights=(1, 1, 1, 1, 3))[0]
-                latency_ms = (time.perf_counter() - tick) * 1000
-                frame = engine.step(action)
-                total_reward += frame["reward"]
-                record(
-                    decisions,
-                    {
-                        "step": before["step"],
-                        "before_frame_hash": before["frame_hash"],
-                        "request": request,
-                        "response": response,
-                        "chosen": {"action": action},
-                        "decision_ms": latency_ms,
-                    },
-                )
-                record(steps, {"event": "step", "action": action, "frame": frame})
-                history.append(
-                    {
-                        "action": action,
-                        "reward": frame["reward"],
-                        "health": frame["observation"]["player"]["health"],
-                        "achievements": frame["achievements"],
-                    }
-                )
-                if video is not None:
-                    video.append(engine.pixels())
-                if frame["step"] == 1 or frame["step"] % 50 == 0 or frame["status"] != "running":
-                    print(
-                        json.dumps(
-                            {
-                                "event": "progress",
-                                "step": frame["step"],
-                                "status": frame["status"],
-                                "reward": total_reward,
-                                "elapsed_seconds": time.perf_counter() - started,
-                            }
-                        ),
-                        flush=True,
-                    )
-            if video is not None:
-                video.close()
-                video = None
-            result = {**summary(frame, total_reward), "elapsed_seconds": time.perf_counter() - started}
+        play = Play(scenario, harness, policy, random.Random(policy_seed), client, actions)
+        with CraftaxEngine(scenario) as engine:
+            frame, reward = play.through(engine, out, video_fps if record_video else None, started)
+            result = {**summary(frame, reward), "elapsed_seconds": time.perf_counter() - started}
             write_json(out / "result.json", result)
             return result
-    except (Exception, KeyboardInterrupt) as error:
-        write_json(
-            out / "error.json",
-            {
-                "kind": "harness" if isinstance(error, CampaignRuleError) else "match",
-                "status": "interrupted" if isinstance(error, KeyboardInterrupt) else "error",
-                "error": f"{type(error).__name__}: {error}",
-            },
-        )
-        raise
-    finally:
-        if video is not None:
-            video.close()
 
 
 def main(argv: list[str] | None = None) -> None:
