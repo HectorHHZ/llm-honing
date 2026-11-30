@@ -53,7 +53,9 @@ REEF_TOKEN=reef-local HONING_REEF_SPOOL=.reef/honing-spool \
 3. `DecisionJobData` puts the samples into job data unchanged.
 4. The spool backend writes `<spool-dir>/<job id>.json` durably and keeps the
    job running. Honing's `ReefDataProvider` (`honing/backends/reef/provider.py`)
-   reads it at a train move and writes `<job id>.consumed`. The job then finishes with no checkpoint, so
+   reads it at a train move and marks it consumed for its contract kind: `<job id>.consumed-rl` (a contract
+   that asks for behavior probabilities) or `<job id>.consumed-sft` (any other); a `<job id>.consumed`
+   from before the two kinds counts for both. Any marker finishes the job with no checkpoint, so
    Reef ends it and publishes nothing. `<job id>.cancelled` marks a job Reef
    cancelled, which Honing skips.
 
