@@ -13,7 +13,7 @@ import pytest
 
 from honing.backends.reef import (
     EPISODE_FORMAT,
-    FORMAT_VERSION,
+    EPISODE_VERSION,
     JOB_FORMAT,
     JOB_VERSION,
     EpisodeReport,
@@ -21,6 +21,7 @@ from honing.backends.reef import (
     ReefDataProvider,
     decisions_from_job,
 )
+from honing.backends.reef.provider import CONSUMED_EITHER, CONSUMED_RL, CONSUMED_SFT
 from honing.backends.tank.decisions import decisions_from_log
 from honing.campaign import rules
 from honing.core import CampaignRuleError, ContractError, DataContract, TrainJobSpec
@@ -47,19 +48,37 @@ def score(log: Path) -> float:
     return 0.0 if "destroyed" in log.parent.name else 1.0
 
 
-def trajectory(log: Path) -> dict[str, Any]:
-    """One episode as ``DecisionEpisodeSamples`` (``integrations/reef/processor.py``) makes it."""
-    rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+#: What a rollout's row records about its action: drawn from the model's own probabilities, applied as selected.
+SAMPLED = {
+    "sampled_from": "model",
+    "applied": None,
+    "override": None,
+    "ack": None,
+    "eligibility": "behavior",
+    "eligibility_reason": None,
+}
+#: A gate's (an evaluation's) row: the most probable option, which trains as a label only.
+GREEDY = {**SAMPLED, "sampled_from": "greedy", "eligibility": "label", "eligibility_reason": "greedy"}
+#: A forced move's row, which never trains.
+FORCED = {**SAMPLED, "sampled_from": None, "eligibility": "ineligible", "eligibility_reason": "forced"}
+
+
+def trajectory(log: Path, action: dict[str, Any] | None = SAMPLED, version: int = EPISODE_VERSION) -> dict[str, Any]:
+    """One episode as ``DecisionEpisodeSamples`` (``integrations/reef/processor.py``) makes it, from a report of
+    ``version`` whose rows record ``action`` (a fixture's rows predate actions)."""
+    rows = [{**json.loads(line), "action": action} for line in log.read_text().splitlines() if line.strip()]
     report = EpisodeReport.from_rows(rows, episode=log.parent.name, score=score(log), task=tags(log)["task"])
-    sent = report.to_record()["payload"]
-    references = zip(sent["references"], sent["metadata"]["honing"]["chosen"], strict=True)
+    sent = report.to_record()["payload"]["metadata"]["honing"]
+    references = zip(report.references, sent["chosen"], sent["actions"], strict=True)
     steps = []
-    for index, (row, (record_id, chosen)) in enumerate(zip(rows, references, strict=True)):
+    for index, (row, (record_id, chosen, recorded)) in enumerate(zip(rows, references, strict=True)):
         payload = RecordedDecision.from_row(row, tags(log)).to_record()["payload"]
         extra = {"honing": {**payload["honing"], "record_id": record_id, "chosen": chosen}}
+        if version >= 2 and recorded is not None:
+            extra["honing"]["action"] = recorded
         steps.append({"step_id": index + 1, "source": "agent", "message": "", "extra": extra})
     # Reef stores payloads with their keys sorted.
-    honing = {"format": EPISODE_FORMAT, "version": FORMAT_VERSION, "episode": log.parent.name, "tags": tags(log)}
+    honing = {"format": EPISODE_FORMAT, "version": version, "episode": log.parent.name, "tags": tags(log)}
     return json.loads(
         json.dumps(
             {"steps": steps, "extra": {"reef": {"reward": score(log), "feedback": None}, "honing": honing}},
@@ -68,7 +87,7 @@ def trajectory(log: Path) -> dict[str, Any]:
     )
 
 
-def spool_job(spool: Path, job_id: str, logs: list[Path], submitted_at: str) -> dict[str, Any]:
+def spool_job(spool: Path, job_id: str, logs: list[Path], submitted_at: str, **kwargs: Any) -> dict[str, Any]:
     job = {
         "format": JOB_FORMAT,
         "version": JOB_VERSION,
@@ -78,7 +97,7 @@ def spool_job(spool: Path, job_id: str, logs: list[Path], submitted_at: str) -> 
         "submitted_at": submitted_at,
         "parameters": {"objective": "honing"},
         "samples": [
-            {"trajectory": trajectory(log), "group_id": tags(log)["task"], "source_agent_record_ids": []}
+            {"trajectory": trajectory(log, **kwargs), "group_id": tags(log)["task"], "source_agent_record_ids": []}
             for log in logs
         ],
     }
@@ -88,6 +107,15 @@ def spool_job(spool: Path, job_id: str, logs: list[Path], submitted_at: str) -> 
     partial.write_text(json.dumps(job))
     os.replace(partial, spool / f"{job_id}.json")
     return job
+
+
+#: A contract that asks for behavior probabilities, as a GRPO move's does.
+LOGPROBS = DataContract("typed_decisions", requires_logprobs=True, requires_reward=True)
+
+
+def markers(spool: Path, job_id: str) -> set[str]:
+    """The consumed markers next to one spooled job."""
+    return {path.name.removeprefix(job_id) for path in spool.glob(f"{job_id}.consumed*")}
 
 
 def expected(logs: list[Path], *, behavior: bool) -> list[Any]:
@@ -119,6 +147,166 @@ def test_a_job_gives_the_samples_decisions_from_log_builds(tmp_path: Path, behav
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("action", "version"),
+    [(GREEDY, EPISODE_VERSION), ({**SAMPLED, "sampled_from": "greedy"}, EPISODE_VERSION), (SAMPLED, 1), (None, 2)],
+    ids=["greedy", "greedy-claiming-behavior", "version-1-report", "row-without-action"],
+)
+def test_a_decision_not_drawn_from_its_probabilities_is_never_a_behavior_sample(
+    tmp_path: Path, action: dict[str, Any] | None, version: int
+) -> None:
+    if action is not None and action["sampled_from"] == "greedy" and action["eligibility"] == "behavior":
+        # The greedy rule holds where a report is made, so no such report reaches Reef.
+        with pytest.raises(ContractError, match="greedy is not a behavior sample"):
+            spool_job(tmp_path, "a", FIXTURES, "2026-11-25T00:00:00+00:00", action=action, version=version)
+        return
+    job = spool_job(tmp_path, "a", FIXTURES, "2026-11-25T00:00:00+00:00", action=action, version=version)
+    # A contract that wants behavior probabilities gets none for these decisions: the job is passed over, consumed
+    # for logprob contracts only.
+    assert all(decision.behavior_probs is None for decision in decisions_from_job(job, behavior=True))
+    assert ReefDataProvider(tmp_path).next_batch(LOGPROBS) is None
+    assert markers(tmp_path, "a") == {CONSUMED_RL}
+    # They still train as labels.
+    batch = ReefDataProvider(tmp_path).next_batch(DataContract("typed_decisions", requires_reward=True))
+    assert batch is not None and list(batch.decisions) == expected(FIXTURES, behavior=False)
+
+
+@pytest.mark.unit
+def test_an_overridden_decision_trains_on_its_selected_action_and_stays_a_behavior_sample(tmp_path: Path) -> None:
+    job = spool_job(tmp_path, "a", FIXTURES[:1], "2026-11-25T00:00:00+00:00")
+    for step in job["samples"][0]["trajectory"]["steps"]:
+        honing = step["extra"]["honing"]
+        options = {key: [option for option, _ in q["criteria"]] for key, q in honing["questions"]}
+        applied = {key: next(o for o in opts if o != honing["chosen"][key]) for key, opts in options.items()}
+        honing["action"].update(
+            applied={"options": applied, "controls": {}}, override={"kind": "safety_projection", "detail": "moved"}
+        )
+    # The label is the selected action with the model's probabilities, as if nothing overrode it.
+    assert list(decisions_from_job(job, behavior=True)) == expected(FIXTURES[:1], behavior=True)
+
+
+@pytest.mark.unit
+def test_a_mixed_job_keeps_the_probabilities_of_its_behavior_samples_only(tmp_path: Path) -> None:
+    sampled = spool_job(tmp_path, "s", FIXTURES[:1], "2026-11-25T00:00:00+00:00")
+    greedy = spool_job(tmp_path, "g", FIXTURES[1:2], "2026-11-25T00:00:01+00:00", action=GREEDY)
+    job = {**sampled, "samples": sampled["samples"] + greedy["samples"]}
+    decisions = decisions_from_job(job, behavior=True)
+    assert list(decisions) == expected(FIXTURES[:1], behavior=True) + expected(FIXTURES[1:2], behavior=False)
+
+
+@pytest.mark.unit
+def test_a_logprob_contract_drops_the_gate_rounds_of_a_mixed_job_whole_and_logs_them(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Two rollouts of one task, and a gate round of each fixture: the gate rounds are greedy, so labels.
+    rollouts = spool_job(tmp_path / "parts", "r", [FIXTURES[0], FIXTURES[0]], "2026-11-25T00:00:00+00:00")
+    gates = spool_job(tmp_path / "parts", "g", FIXTURES, "2026-11-25T00:00:01+00:00", action=GREEDY)
+    mixed = {
+        **rollouts,
+        "job_id": "mixed",
+        "samples": [gates["samples"][0], *rollouts["samples"], gates["samples"][1]],
+    }
+    (tmp_path / "mixed.json").write_text(json.dumps(mixed))
+    contract = DataContract("typed_decisions", requires_logprobs=True, requires_reward=True, requires_group=True)
+
+    with caplog.at_level("INFO", logger="honing.backends.reef.provider"):
+        batch = ReefDataProvider(tmp_path).next_batch(contract)
+
+    # What is left is both rollouts, whole, in the job's order: the group a GRPO step compares is intact.
+    assert batch is not None and list(batch.decisions) == expected([FIXTURES[0], FIXTURES[0]], behavior=True)
+    assert {decision.group for decision in batch.decisions} == {tags(FIXTURES[0])["task"]}
+    gate_decisions = len(expected(FIXTURES, behavior=False))
+    total = gate_decisions + len(batch.decisions)
+    assert (
+        f"Reef job mixed: dropped {gate_decisions} of {total} decisions that are not behavior samples" in caplog.text
+    )
+    assert markers(tmp_path, "mixed") == {CONSUMED_RL}
+
+
+@pytest.mark.unit
+def test_a_decision_that_never_trains_is_dropped_under_any_contract(tmp_path: Path) -> None:
+    forced = spool_job(tmp_path / "parts", "f", FIXTURES[1:], "2026-11-25T00:00:00+00:00", action=FORCED)
+    sampled = spool_job(tmp_path, "a", FIXTURES[:1], "2026-11-25T00:00:01+00:00")
+    job = {**sampled, "samples": sampled["samples"] + forced["samples"]}
+    for behavior in (False, True):
+        assert list(decisions_from_job(job, behavior=behavior)) == expected(FIXTURES[:1], behavior=behavior)
+    only_forced = {**forced, "samples": forced["samples"]}
+    assert decisions_from_job(only_forced, behavior=False) == ()
+
+
+@pytest.mark.unit
+def test_a_reshaped_distribution_is_the_behavior_probability_never_the_answers(tmp_path: Path) -> None:
+    job = spool_job(tmp_path, "a", FIXTURES[:1], "2026-11-25T00:00:00+00:00")
+    for step in job["samples"][0]["trajectory"]["steps"]:
+        honing = step["extra"]["honing"]
+        criteria = {key: [option for option, _ in q["criteria"]] for key, q in honing["questions"]}
+        honing["action"]["sampled_from"] = {key: {o: 1.0 / len(opts) for o in opts} for key, opts in criteria.items()}
+    reshaped = decisions_from_job(job, behavior=True)
+    plain = expected(FIXTURES[:1], behavior=True)
+    assert [d.chosen for d in reshaped] == [d.chosen for d in plain]
+    for decision in reshaped:
+        assert decision.behavior_probs is not None
+        for _, probabilities in decision.behavior_probs:
+            assert len({p for _, p in probabilities}) == 1
+    # A distribution that leaves out an option is refused.
+    honing = job["samples"][0]["trajectory"]["steps"][0]["extra"]["honing"]
+    key = next(iter(honing["action"]["sampled_from"]))
+    honing["action"]["sampled_from"][key].popitem()
+    with pytest.raises(ContractError, match="omits options"):
+        decisions_from_job(job, behavior=True)
+
+
+@pytest.mark.unit
+def test_an_all_greedy_job_does_not_block_a_later_logprob_move_and_a_label_move_still_takes_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    spool_job(tmp_path, "gate", FIXTURES[1:], "2026-11-25T00:00:00+00:00", action=GREEDY)
+    spool_job(tmp_path, "rollout", FIXTURES[:1], "2026-11-25T00:00:01+00:00")
+
+    with caplog.at_level("INFO", logger="honing.backends.reef.provider"):
+        rl = ReefDataProvider(tmp_path).next_batch(LOGPROBS)
+    # The logprob move passes the older, all-greedy job and takes the rollout behind it.
+    assert rl is not None and rl.batch_id == "reef:tank/rollout"
+    assert list(rl.decisions) == expected(FIXTURES[:1], behavior=True)
+    assert "Reef job gate holds no behavior samples" in caplog.text
+    assert markers(tmp_path, "gate") == markers(tmp_path, "rollout") == {CONSUMED_RL}
+    assert ReefDataProvider(tmp_path).next_batch(LOGPROBS) is None
+
+    # A label move still takes both, oldest first, as labels.
+    sft = ReefDataProvider(tmp_path).next_batch(DECISIONS)
+    assert sft is not None and sft.batch_id == "reef:tank/gate"
+    assert list(sft.decisions) == expected(FIXTURES[1:], behavior=False)
+    again = ReefDataProvider(tmp_path).next_batch(DECISIONS)
+    assert again is not None and again.batch_id == "reef:tank/rollout"
+    assert ReefDataProvider(tmp_path).next_batch(DECISIONS) is None
+    assert markers(tmp_path, "gate") == {CONSUMED_RL, CONSUMED_SFT}
+
+
+@pytest.mark.unit
+def test_a_job_one_contract_kind_consumed_is_still_drawn_by_the_other(tmp_path: Path) -> None:
+    spool_job(tmp_path, "a", FIXTURES[:1], "2026-11-25T00:00:00+00:00")
+    sft = ReefDataProvider(tmp_path).next_batch(DECISIONS)
+    assert sft is not None and ReefDataProvider(tmp_path).pending(DECISIONS) == []
+    assert ReefDataProvider(tmp_path).pending(LOGPROBS) == [tmp_path / "a.json"]
+    rl = ReefDataProvider(tmp_path).next_batch(LOGPROBS)
+    assert rl is not None and rl.batch_id == sft.batch_id
+    # The same decisions, once as labels and once as behavior samples.
+    assert [d.chosen for d in rl.decisions] == [d.chosen for d in sft.decisions]
+    assert all(d.behavior_probs is None for d in sft.decisions) and all(d.behavior_probs for d in rl.decisions)
+    assert markers(tmp_path, "a") == {CONSUMED_RL, CONSUMED_SFT}
+
+
+@pytest.mark.unit
+def test_a_job_consumed_before_the_two_kinds_is_consumed_for_both(tmp_path: Path) -> None:
+    spool_job(tmp_path, "old", FIXTURES[:1], "2026-11-25T00:00:00+00:00")
+    (tmp_path / f"old{CONSUMED_EITHER}").touch()
+    for contract in (DECISIONS, LOGPROBS):
+        assert ReefDataProvider(tmp_path).pending(contract) == []
+        assert ReefDataProvider(tmp_path).next_batch(contract) is None
+    assert markers(tmp_path, "old") == {CONSUMED_EITHER}
+
+
+@pytest.mark.unit
 def test_jobs_are_drawn_oldest_first_and_each_once_across_restarts(tmp_path: Path) -> None:
     spool_job(tmp_path, "late", FIXTURES[:1], "2026-11-25T00:00:02+00:00")
     spool_job(tmp_path, "early", FIXTURES[1:], "2026-11-25T00:00:01+00:00")
@@ -128,7 +316,7 @@ def test_jobs_are_drawn_oldest_first_and_each_once_across_restarts(tmp_path: Pat
     provider = ReefDataProvider(tmp_path)
     first = provider.next_batch(DECISIONS)
     assert first is not None and first.batch_id == "reef:tank/early"
-    assert (tmp_path / "early.consumed").exists()
+    assert markers(tmp_path, "early") == {CONSUMED_SFT}
 
     restarted = ReefDataProvider(tmp_path)
     second = restarted.next_batch(DECISIONS)
@@ -144,9 +332,10 @@ def test_other_contracts_and_broken_jobs_consume_nothing(tmp_path: Path) -> None
     assert provider.next_batch(DataContract("token_sequences")) is None
 
     (tmp_path / "a.json").write_text(json.dumps({**job, "version": 2}))
-    with pytest.raises(ContractError, match="version 1"):
-        provider.next_batch(DECISIONS)
-    assert not (tmp_path / "a.consumed").exists()
+    for contract in (DECISIONS, LOGPROBS):
+        with pytest.raises(ContractError, match="version 1"):
+            provider.next_batch(contract)
+    assert markers(tmp_path, "a") == set()
 
 
 @pytest.mark.unit

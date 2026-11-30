@@ -325,6 +325,9 @@ export function applyPlanDecision(
             safety_clearance: plan.movement.clearance,
         });
     }
+    // What the controller changed here, and why: returned with the plan, so a
+    // record can tell this controller's own overrides from any other change.
+    const overrides = {};
     if (!current.admissible.includes(requested) && !retainIntent) {
         const chosen = current.admissible.reduce(
             (best, k) =>
@@ -341,17 +344,16 @@ export function applyPlanDecision(
             executed: chosen,
             fire_cancelled: response.controls.fire,
         });
+        overrides.revalidated = { requested, executed: chosen };
     }
     const fire =
         response.controls.fire && plan.id === requested && plan.allowFire;
-    if (response.controls.fire && !fire)
-        game.emit("plan_veto", {
-            player: id,
-            reason:
-                plan.id !== requested
-                    ? "motion_changed"
-                    : "fresh_shot_unavailable",
-        });
+    if (response.controls.fire && !fire) {
+        const reason =
+            plan.id !== requested ? "motion_changed" : "fresh_shot_unavailable";
+        game.emit("plan_veto", { player: id, reason });
+        overrides.fire_veto = { requested_motion: requested, reason };
+    }
     game.setPlan(id, {
         ...plan,
         motionId: plan.id,
@@ -362,5 +364,6 @@ export function applyPlanDecision(
         controls: { ...plan.controls, fire },
         turn_ms: Math.round(plan.turnDuration * 1000),
         fire_after_ms: Math.round(plan.fireDelay * 1000),
+        ...overrides,
     };
 }
