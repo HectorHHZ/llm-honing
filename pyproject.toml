@@ -147,9 +147,7 @@ max-statements = 50
 "honing/backends/slime/agent_runner.py" = ["C90", "PLR0912", "PLR0915"]
 "honing/backends/slime/agent_worker.py" = ["C90", "PLR0912", "PLR0915"]
 "honing/backends/weight_edit.py" = ["C90", "PLR0912", "PLR0915"]
-"honing/e2e/conformance.py" = ["C90", "PLR0912", "PLR0915"]
 "honing/e2e/gepa_live.py" = ["C90", "PLR0912", "PLR0915"]
-"honing/e2e/trainer_conformance.py" = ["C90", "PLR0912", "PLR0915"]
 "scripts/e2e/slime_rollouts.py" = ["C90", "PLR0912", "PLR0915"]
 "scripts/e2e/slime_train_step.py" = ["C90", "PLR0912", "PLR0915"]
 
