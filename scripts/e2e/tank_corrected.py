@@ -35,6 +35,7 @@ import random
 import sys
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from statistics import fmean
 from typing import Any
@@ -48,6 +49,7 @@ from honing.backends.tank.scenarios import pool_tasks
 from honing.backends.tank.traces import load_run
 from honing.core import (
     DataContract,
+    DecisionSample,
     DecisionTrace,
     EvaluationResult,
     TrainingBatch,
@@ -160,6 +162,19 @@ def _shift(result: ProbeResult, *, changed_only: bool) -> dict[str, Any]:
     }
 
 
+def first_choices(decisions: Sequence[DecisionSample]) -> tuple[DecisionSample, ...]:
+    """The first decision made on each state, so that the trainer gets one label per model input.
+
+    The fault samples its choices, and rounds of different seeds can reach the same state and choose differently
+    there. At 32 seeds such a state fell in both the training and the validation episodes, and the trainer refused
+    the batch (#177).
+    """
+    first: dict[Any, DecisionSample] = {}
+    for decision in decisions:
+        first.setdefault((decision.parts, decision.questions), decision)
+    return tuple(first.values())
+
+
 def _batch(diagnosed: Sequence[Path], fault_id: str, harness_id: str, *, placebo: bool) -> TrainingBatch:
     """The teacher's corrections of the diagnosis rounds, or with ``placebo`` the fault's own choices on them."""
     diagnoses = []
@@ -189,7 +204,7 @@ def _batch(diagnosed: Sequence[Path], fault_id: str, harness_id: str, *, placebo
     )
     batch = provider.next_batch(DataContract("typed_decisions"))
     assert batch is not None, f"{fault_id}: nothing to train on"
-    return batch
+    return replace(batch, decisions=first_choices(batch.decisions)) if placebo else batch
 
 
 def fix_weights(context: Any, library: Library, fault_id: str, *, steps: int, seeds: int) -> dict[str, Any]:
