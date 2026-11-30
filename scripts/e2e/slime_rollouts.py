@@ -90,7 +90,7 @@ def reward(text: str, answer: int) -> float:
     return 1.0 if found and found[-1].strip().replace(",", "") == str(answer) else 0.0
 
 
-def main() -> int:
+def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -109,7 +109,11 @@ def main() -> int:
         help="also score each answer: with the answer or a worked solution as privileged context, or under its own"
         " prompt as a check (same)",
     )
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = _arguments()
 
     import sglang
     from transformers import AutoTokenizer
