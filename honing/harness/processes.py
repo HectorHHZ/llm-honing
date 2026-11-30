@@ -4,7 +4,9 @@ when its episode does."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+import signal
 import weakref
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -52,6 +54,16 @@ async def run_logged(
         except BaseException:
             await stop(process)
             raise
+
+
+def signal_group(pid: int, number: signal.Signals) -> None:
+    """Send ``number`` to the process group ``pid`` leads, if it is still there.
+
+    A group that has gone raises ProcessLookupError, and on macOS PermissionError once only zombies are left in it,
+    as when the worker has just exited. Neither means the signal was needed.
+    """
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, number)
 
 
 async def stop(process: asyncio.subprocess.Process, grace: float = 10.0) -> None:

@@ -42,7 +42,7 @@ from honing.core import (
     require,
 )
 from honing.harness.endpoints import resolve_endpoint
-from honing.harness.processes import Slots
+from honing.harness.processes import Slots, signal_group
 
 TIMED_OUT = -9
 REFUSED = 2
@@ -421,12 +421,12 @@ class OpenHandsEpisodeRunner:
             try:
                 return await asyncio.wait_for(process.wait(), self._timeout)
             except asyncio.TimeoutError:  # the builtin TimeoutError only from Python 3.11
-                _kill_group(process.pid)
+                signal_group(process.pid, signal.SIGKILL)
                 await process.wait()
                 await _kill_container(container, environment)
                 return TIMED_OUT
             except asyncio.CancelledError:
-                _kill_group(process.pid)
+                signal_group(process.pid, signal.SIGKILL)
                 await asyncio.shield(process.wait())
                 await asyncio.shield(_kill_container(container, environment))
                 raise
@@ -466,12 +466,6 @@ def default_python(root: Path) -> Path:
         root: The repository root.
     """
     return root / "integrations" / "openhands" / ".venv" / ("Scripts" if sys.platform == "win32" else "bin") / "python"
-
-
-def _kill_group(pid: int) -> None:
-    # macOS refuses (EPERM) to signal a group whose only member is a zombie, as when the worker has just exited.
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(pid, signal.SIGKILL)
 
 
 async def _kill_container(name: str | None, environment: Mapping[str, str]) -> None:

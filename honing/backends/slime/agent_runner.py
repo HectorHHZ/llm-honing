@@ -57,7 +57,7 @@ from honing.core import (
     Task,
 )
 from honing.harness.endpoints import resolve_endpoint
-from honing.harness.processes import Slots
+from honing.harness.processes import Slots, signal_group
 from honing.harness.tasks import TaskSuite
 
 AGENT = "claude_code"
@@ -530,17 +530,14 @@ class SlimeEpisodeRunner:
 
     async def _stop(self, process: asyncio.subprocess.Process, directory: Path) -> None:
         """SIGTERM the worker, which removes its sandbox; SIGKILL it after the grace; then remove the sandbox."""
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGTERM)
+        signal_group(process.pid, signal.SIGTERM)
         try:
             await asyncio.wait_for(process.wait(), self._grace)
         except asyncio.TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+            signal_group(process.pid, signal.SIGKILL)
             await process.wait()
         # Whatever the worker started in its session (docker clients, the adapter's threads) goes too.
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)
+        signal_group(process.pid, signal.SIGKILL)
         state = _read_result(directory / files.STATE_FILE)
         sandbox_id = state.get("sandbox_id") if state else None
         if isinstance(sandbox_id, str) and sandbox_id:

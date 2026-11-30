@@ -35,7 +35,7 @@ from honing.core import (
     require,
 )
 from honing.harness.endpoints import resolve_endpoint
-from honing.harness.processes import Slots
+from honing.harness.processes import Slots, signal_group
 
 TIMED_OUT = -9
 # How long a worker asked to stop may take to abort its session, which stops the agent's shell commands.
@@ -364,13 +364,8 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
     pi starts each shell command in a process group of its own, out of reach of
     a signal to the worker's group; only the worker aborting its session stops them.
     """
-    _signal_group(process.pid, signal.SIGTERM)
+    signal_group(process.pid, signal.SIGTERM)
     with contextlib.suppress(asyncio.TimeoutError):
         await asyncio.wait_for(process.wait(), STOP_GRACE_SECONDS)
-    _signal_group(process.pid, signal.SIGKILL)
+    signal_group(process.pid, signal.SIGKILL)
     await process.wait()
-
-
-def _signal_group(pid: int, number: signal.Signals) -> None:
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(pid, number)
