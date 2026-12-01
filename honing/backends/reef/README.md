@@ -93,8 +93,8 @@ row's `action` in `decisions.jsonl` has them:
 - `ack`: the engine's acknowledgement where there is one (Griddly: the next
   frame's hash).
 - `eligibility`: `behavior`; `label`, which trains as a label but never as a
-  behavior sample (a teacher's answer, or a greedy choice with
-  `eligibility_reason` `greedy`); or `ineligible`, which never trains, with
+  behavior sample (a teacher's answer with `eligibility_reason` `teacher`,
+  or a greedy choice with `greedy`); or `ineligible`, which never trains, with
   its reason (`forced`, `scripted`).
 
 The label is the selected action, paired with its own distribution. An

@@ -24,7 +24,11 @@ const POLICY = {
         eligibility: "label",
         eligibility_reason: "greedy",
     },
-    "teacher-demonstration": { sampled_from: "greedy", eligibility: "label" },
+    "teacher-demonstration": {
+        sampled_from: "greedy",
+        eligibility: "label",
+        eligibility_reason: "teacher",
+    },
 };
 
 const motionOf = (controls) => `${controls.drive}_${controls.turn}`;
