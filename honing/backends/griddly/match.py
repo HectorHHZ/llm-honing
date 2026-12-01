@@ -34,7 +34,7 @@ def history_entry(action: str, frame: dict[str, Any]) -> dict[str, Any]:
 _DRAWS: dict[tuple[str, bool], tuple[str | None, str, str | None]] = {
     ("model", True): ("model", "behavior", None),
     ("model", False): ("greedy", "label", "greedy"),
-    ("teacher", False): ("greedy", "label", None),
+    ("teacher", False): ("greedy", "label", "teacher"),
 }
 
 

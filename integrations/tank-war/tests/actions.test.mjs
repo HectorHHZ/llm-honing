@@ -174,8 +174,9 @@ test("the round's kind says how the choice was drawn and whether it is a behavio
         [
             one("teacher-demonstration").sampled_from,
             one("teacher-demonstration").eligibility,
+            one("teacher-demonstration").eligibility_reason,
         ],
-        ["greedy", "label"],
+        ["greedy", "label", "teacher"],
     );
     assert.throws(() => one("scripted"), /Unknown round kind/);
 });
