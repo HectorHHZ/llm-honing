@@ -353,7 +353,7 @@ A harness is a set of files for one agent.
 The planned runner is built on Slime's agent layer: `BaseHarness.run` launches the agent
 in a sandbox after Honing writes the spec's files into its workspace; the `Sandbox`
 protocol lets a local container stand in for Slime's E2B sandbox
-(`LocalContainerSandbox`, a Docker container, in `honing/backends/slime/sandbox.py`); the agent's own
+(`LocalContainerSandbox`, a Docker container, in `honing/backends/docker/sandbox.py`); the agent's own
 transcript (`{workdir}/.harness/trajectory.jsonl`) is what reflection methods read; and
 Slime's Anthropic and OpenAI adapters capture token-level samples when the episode is a
 training rollout. **Gate evaluations and training rollouts use the same runner**, so the

@@ -74,6 +74,7 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
+from honing.backends.docker.sandbox import LocalContainerSandbox
 from honing.backends.slime.agent_episode import (
     COPY_SECONDS,
     EPISODE_FILE,
@@ -101,7 +102,6 @@ from honing.backends.slime.agent_episode import (
     PlacedFile,
     read_episode,
 )
-from honing.backends.slime.sandbox import LocalContainerSandbox
 
 _LOGGER = logging.getLogger("honing.backends.slime.agent_worker")
 
