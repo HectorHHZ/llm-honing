@@ -41,8 +41,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from honing.backends.docker.sandbox import ContainerLimits
 from honing.backends.slime import agent_episode as files
-from honing.backends.slime.sandbox import ContainerLimits
 from honing.backends.slime.trainer import SlimeEnvironment
 from honing.core import (
     ContractError,

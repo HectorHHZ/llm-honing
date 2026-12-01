@@ -31,11 +31,11 @@ from typing import ClassVar
 
 import pytest
 
+from honing.backends.docker import sandbox as sandbox_module
 from honing.backends.slime import ContainerLimits, LocalContainerSandbox, SandboxError, SandboxTimeoutError
-from honing.backends.slime import sandbox as sandbox_module
 from tests.conftest import REPO_ROOT, require
 
-DOCKERFILE = REPO_ROOT / "honing" / "backends" / "slime" / "sandbox.Dockerfile"
+DOCKERFILE = REPO_ROOT / "honing" / "backends" / "docker" / "sandbox.Dockerfile"
 SMALL = ContainerLimits(cpus=1.0, memory_bytes=512 * 2**20, pids=256)
 # The capabilities the container keeps, and their bit numbers (linux/capability.h).
 CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL")

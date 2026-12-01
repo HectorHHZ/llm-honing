@@ -1,4 +1,4 @@
-# The smallest image slime's agent helpers run in, for LocalContainerSandbox (honing/backends/slime/sandbox.py).
+# The smallest image slime's agent helpers run in, for LocalContainerSandbox (honing/backends/docker/sandbox.py).
 #
 # ensure_agent_user needs bash, useradd, and git; exec_and_wait needs setsid and tail; install_node22 needs tar,
 # and the Node tarballs it unpacks are glibc builds, so the base is Debian rather than Alpine. The sandbox itself

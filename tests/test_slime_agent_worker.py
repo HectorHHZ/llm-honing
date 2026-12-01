@@ -46,7 +46,7 @@ from tests.fakes.harness import StaticPolicyEndpoints
 from tests.fakes.model import FakeModelSource, FakeWorld
 from tests.fakes.sglang_generate import FakeSGLang, agent_script, write_call
 
-SANDBOX_DOCKERFILE = REPO_ROOT / "honing" / "backends" / "slime" / "sandbox.Dockerfile"
+SANDBOX_DOCKERFILE = REPO_ROOT / "honing" / "backends" / "docker" / "sandbox.Dockerfile"
 CLI_DIR = REPO_ROOT / "tests" / "fakes" / "claude_code"
 TOKENIZER = REPO_ROOT / "tests" / "fakes" / "byte_tokenizer"
 SUITE = load_task_suite(REPO_ROOT / "integrations" / "python-bugfix" / "tasks" / "suite.jsonl")
