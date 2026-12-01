@@ -268,6 +268,7 @@ def test_retired_terms_stay_out_of_code_and_the_specification(repo_root: Path) -
 SHARED = {
     "_shared",
     "agent_gateway",
+    "claude-code",
     "djev",
     "docker",
     "jev",

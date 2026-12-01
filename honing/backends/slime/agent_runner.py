@@ -22,7 +22,7 @@ before any worker starts, so one bad candidate is a rejected candidate, not an
 aborted campaign. A spec for another agent still raises :class:`~honing.core.ContractError`.
 What stops the episode from saying anything about the harness raises
 :class:`AgentWorkerError`: the
-policy server failing a call, Docker failing, the CLI not installing, or the worker
+policy server failing a call, Docker failing, the CLI not running in the image, or the worker
 crashing or running past its own deadline.
 """
 
@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import math
 import os
 import re
@@ -41,6 +42,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from honing.backends.docker.egress import prune_argv
 from honing.backends.docker.sandbox import ContainerLimits
 from honing.backends.slime import agent_episode as files
 from honing.backends.slime.trainer import SlimeEnvironment
@@ -70,8 +72,7 @@ SUPPORT = RunnerSupport(
 
 # What the worker inherits from this process, by name, besides what the runner sets.
 # Docker's variables reach the daemon (colima's socket, a config without a credential
-# helper), the tarball paths are where slime's harness installs the CLI from, and the
-# Hugging Face ones say where tokenizers are cached and whether to go online.
+# helper), and the Hugging Face ones say where tokenizers are cached and whether to go online.
 PASSTHROUGH = (
     "PATH",
     "HOME",
@@ -80,11 +81,11 @@ PASSTHROUGH = (
     "DOCKER_HOST",
     "DOCKER_CONFIG",
     "DOCKER_CONTEXT",
-    "SLIME_AGENT_NODE_TARBALL",
-    "SLIME_AGENT_CC_TARBALL",
     "HF_HOME",
     "HF_HUB_OFFLINE",
 )
+# The egress proxy's image, built from honing/backends/docker/egress.Dockerfile.
+PROXY_IMAGE = "honing-egress:latest"
 
 WORKER_MODULE = "honing.backends.slime.agent_worker"
 # The exit code of an episode whose harness was refused before any worker started, as the OpenHands runner's.
@@ -92,6 +93,7 @@ REFUSED = 2
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _REMOVE_SECONDS = 60.0
 _INSPECT_SECONDS = 60.0
+_LOGGER = logging.getLogger(__name__)
 
 
 class AgentWorkerError(HoningError):
@@ -107,8 +109,8 @@ class AgentEpisodeSettings:
     """How each episode runs. Every field reaches the worker through ``episode.json``.
 
     ``time_budget_seconds`` is the agent's; slime stops waiting for it then. Setting up
-    the sandbox (creating and starting the container, copying the workspace in,
-    installing the CLI) has its own limit. The image must already be on the daemon:
+    the sandbox (starting the egress proxy, creating and starting the container,
+    copying the workspace in) has its own limit. The image must already be on the daemon:
     the runner checks before its first episode, and no episode pulls it. The
     whole worker gets both, plus three fixed sums of per-call limits, each exec with
     the time the sandbox allows past its own limit: slime's steps between the setup
@@ -127,15 +129,28 @@ class AgentEpisodeSettings:
     worker), ``max_turns_per_sid`` caps the agent's model calls, and
     ``max_new_tokens``, when set, replaces slime's default of 4096 per call.
     ``cli_extra_args`` is appended to the CLI's command line (slime's
-    ``SLIME_AGENT_CC_EXTRA_ARGS``). With ``install_cli`` off, the image must already
-    have ``/usr/local/bin/claude``. ``adapter_bind_host`` defaults to what the
-    sandbox's host alias reaches: ``127.0.0.1`` on a Mac, the bridge gateway on Linux.
-    ``max_context_tokens`` stops the agent's call before the prompt overflows the
-    model; 0 takes the server's longest input from its ``/server_info``.
+    ``SLIME_AGENT_CC_EXTRA_ARGS``). ``adapter_bind_host`` defaults to what
+    ``host-gateway`` reaches: ``127.0.0.1`` on a Mac, the default bridge's gateway on
+    Linux. ``max_context_tokens`` stops the agent's call before the prompt overflows
+    the model; 0 takes the server's longest input from its ``/server_info``.
 
-    ``network`` must be Docker's default ``bridge``: the sandbox reaches the adapter
-    through ``host-gateway``, which Docker resolves to that network's gateway, so on
-    another network the CLI would call an address nothing listens on.
+    The image must have the Claude Code CLI at ``/usr/local/bin/claude`` and an ``agent``
+    user (``integrations/claude-code/Dockerfile``): the sandbox cannot install it, since
+    its root filesystem is read-only and its network does not reach npm's registry.
+
+    ``network`` is ``restricted`` (the default): the sandbox is alone on an internal
+    network whose only way out is an egress proxy (``proxy_image``) that forwards to the
+    adapter, reached as ``adapter_alias`` (:class:`~honing.backends.docker.egress.EgressRoute`).
+    ``open`` puts it on Docker's default ``bridge`` with ``adapter_alias`` pointing at
+    ``host-gateway``, so it reaches the internet and the host; it is for debugging only, and
+    the runner logs a warning.
+
+    Disk: the sandbox's root filesystem is read-only and everything it writes is on
+    size-capped tmpfs mounts, ``workspace_bytes`` for the working directory, ``tmp_bytes``
+    for ``/tmp`` and ``home_bytes`` for the agent's home; a write past a cap fails with
+    ``ENOSPC``, and so does creating a file past ``workspace_inodes``, ``tmp_inodes`` or
+    ``home_inodes`` files and directories on a mount. tmpfs is charged to the memory limit, so the mounts plus
+    ``process_headroom_bytes`` for the agent's processes must fit under ``limits.memory_bytes``.
     """
 
     image: str
@@ -144,8 +159,16 @@ class AgentEpisodeSettings:
     worker_margin_seconds: int = 300
     copy_out_max_bytes: int = 64 * 2**20
     limits: ContainerLimits = field(default_factory=ContainerLimits)
-    network: str = "bridge"
-    host_alias: str = "host.docker.internal"
+    network: str = files.NETWORK_RESTRICTED
+    adapter_alias: str = "honing-adapter"
+    proxy_image: str = PROXY_IMAGE
+    workspace_bytes: int = 512 * 2**20
+    tmp_bytes: int = 512 * 2**20
+    home_bytes: int = 256 * 2**20
+    process_headroom_bytes: int = files.PROCESS_HEADROOM_BYTES
+    workspace_inodes: int = 65536
+    tmp_inodes: int = 16384
+    home_inodes: int = 16384
     sandbox_lifetime_seconds: int = 4 * 3600
     adapter_bind_host: str | None = None
     tool_parser: str | None = None
@@ -155,7 +178,6 @@ class AgentEpisodeSettings:
     fork_threshold_tokens: int | None = None
     max_new_tokens: int | None = None
     sampling_defaults: Mapping[str, object] = field(default_factory=dict)
-    install_cli: bool = True
     cli_extra_args: str = ""
 
     def __post_init__(self) -> None:
@@ -172,11 +194,16 @@ class AgentEpisodeSettings:
                 raise ContractError(f"AgentEpisodeSettings.{name} must be positive")
         if self.max_new_tokens is not None and self.max_new_tokens <= 0:
             raise ContractError("AgentEpisodeSettings.max_new_tokens must be positive or None")
-        if self.network != "bridge":
-            raise ContractError(
-                f"Claude Code on slime runs on only Docker's default 'bridge' network, not {self.network!r}:"
-                " the sandbox reaches the adapter through host-gateway, which is that network's gateway"
-            )
+        if self.network not in files.NETWORKS:
+            raise ContractError(f"AgentEpisodeSettings.network must be one of {files.NETWORKS}, not {self.network!r}")
+        if not self.adapter_alias or not self.proxy_image:
+            raise ContractError("AgentEpisodeSettings.adapter_alias and proxy_image must not be empty")
+        sizes = (self.workspace_bytes, self.tmp_bytes, self.home_bytes, self.process_headroom_bytes)
+        problem = files.disk_problem(*sizes, self.limits.memory_bytes) or files.inodes_problem(
+            self.workspace_inodes, self.tmp_inodes, self.home_inodes
+        )
+        if problem is not None:
+            raise ContractError(f"AgentEpisodeSettings: {problem}")
         if self.sandbox_lifetime_seconds < self.worker_timeout_seconds:
             raise ContractError(
                 f"the sandbox must outlive the worker's deadline, {self.worker_timeout_seconds}s,"
@@ -333,11 +360,19 @@ def episode_record(
             "memory_bytes": settings.limits.memory_bytes,
             "pids": settings.limits.pids,
             "network": settings.network,
-            "host_alias": settings.host_alias,
+            "adapter_alias": settings.adapter_alias,
+            "proxy_image": settings.proxy_image,
+            "workspace_bytes": settings.workspace_bytes,
+            "tmp_bytes": settings.tmp_bytes,
+            "home_bytes": settings.home_bytes,
+            "process_headroom_bytes": settings.process_headroom_bytes,
+            "workspace_inodes": settings.workspace_inodes,
+            "tmp_inodes": settings.tmp_inodes,
+            "home_inodes": settings.home_inodes,
             "lifetime_seconds": settings.sandbox_lifetime_seconds,
             "name_prefix": f"honing-episode-{uuid.uuid4().hex[:12]}",
         },
-        "cli": {"install": settings.install_cli, "extra_args": settings.cli_extra_args},
+        "cli": {"extra_args": settings.cli_extra_args},
         "placement": [
             {
                 "target": placement.target,
@@ -401,6 +436,11 @@ class SlimeEpisodeRunner:
         self._worker_module = worker_module
         self._grace = terminate_grace_seconds
         self._image_checked = False
+        if settings.network == files.NETWORK_OPEN:
+            _LOGGER.warning(
+                "Claude Code episodes run on Docker's open bridge network: the agent can reach the internet and the"
+                " host, including anything listening on its loopback. Use it for debugging only."
+            )
         self._slots = Slots(concurrency)
 
     def _prepare(
@@ -437,39 +477,53 @@ class SlimeEpisodeRunner:
     def _worker_env(self) -> dict[str, str]:
         return {name: self._environ[name] for name in self._passthrough if name in self._environ}
 
-    async def _check_image(self) -> None:
-        """Raise unless the episodes' image is on the daemon the worker uses; the worker never pulls one.
-
-        Checked once per runner, before its first episode. An image removed after that
-        makes that episode's sandbox fail to start, which raises too.
-        """
-        if self._image_checked:
-            return
-        image = self._settings.image
+    async def _docker(self, argv: Sequence[str], what: str) -> tuple[int, str]:
+        """Run a docker command with the worker's variables; its exit code and the end of its stderr."""
         try:
-            inspect = await asyncio.create_subprocess_exec(
+            process = await asyncio.create_subprocess_exec(
                 "docker",
-                "image",
-                "inspect",
-                image,
+                *argv,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
                 env=self._worker_env(),
             )
         except OSError as error:
-            raise AgentWorkerError(f"cannot run docker to check the image {image}: {error}") from None
+            raise AgentWorkerError(f"cannot run docker to {what}: {error}") from None
         try:
-            _, err = await asyncio.wait_for(inspect.communicate(), _INSPECT_SECONDS)
+            _, err = await asyncio.wait_for(process.communicate(), _INSPECT_SECONDS)
         except asyncio.TimeoutError:  # the builtin TimeoutError only from Python 3.11
             with contextlib.suppress(ProcessLookupError):
-                inspect.kill()
-            await inspect.wait()
-            raise AgentWorkerError(f"docker image inspect {image} did not finish in {_INSPECT_SECONDS:.0f}s") from None
-        if inspect.returncode != 0:
-            detail = err.decode(errors="replace").strip()[-500:]
-            raise AgentWorkerError(
-                f"the image {image} is not on the Docker daemon; build or pull {image} first: {detail}"
-            )
+                process.kill()
+            await process.wait()
+            raise AgentWorkerError(f"docker did not {what} in {_INSPECT_SECONDS:.0f}s") from None
+        assert process.returncode is not None
+        return process.returncode, err.decode(errors="replace").strip()[-500:]
+
+    async def _check_image(self) -> None:
+        """Raise unless the episodes' images are on the daemon the worker uses; the worker never pulls one.
+
+        Checked once per runner, before its first episode: the agent's image, and on a
+        restricted network the egress proxy's. An image removed after that makes that
+        episode's sandbox fail to start, which raises too. The same first time, the
+        networks of earlier episodes whose worker was killed outright are removed
+        (:func:`~honing.backends.docker.egress.prune_argv`).
+        """
+        if self._image_checked:
+            return
+        settings = self._settings
+        images = [settings.image]
+        if settings.network == files.NETWORK_RESTRICTED:
+            images.append(settings.proxy_image)
+        for image in images:
+            code, detail = await self._docker(["image", "inspect", image], f"check the image {image}")
+            if code != 0:
+                raise AgentWorkerError(
+                    f"the image {image} is not on the Docker daemon; build or pull {image} first: {detail}"
+                )
+        argv = prune_argv(older_than_seconds=settings.sandbox_lifetime_seconds)
+        code, detail = await self._docker(argv[1:], "remove stale egress networks")
+        if code != 0:
+            raise AgentWorkerError(f"docker network prune failed: {detail}")
         self._image_checked = True
 
     async def run(self, spec: HarnessSpec, task: Task, policy: PolicyRef) -> EpisodeOutcome:
@@ -529,7 +583,7 @@ class SlimeEpisodeRunner:
                 raise
 
     async def _stop(self, process: asyncio.subprocess.Process, directory: Path) -> None:
-        """SIGTERM the worker, which removes its sandbox; SIGKILL it after the grace; then remove the sandbox."""
+        """SIGTERM the worker, which removes its sandbox; SIGKILL it after the grace; then remove what it left."""
         signal_group(process.pid, signal.SIGTERM)
         try:
             await asyncio.wait_for(process.wait(), self._grace)
@@ -538,14 +592,17 @@ class SlimeEpisodeRunner:
             await process.wait()
         # Whatever the worker started in its session (docker clients, the adapter's threads) goes too.
         signal_group(process.pid, signal.SIGKILL)
-        state = _read_result(directory / files.STATE_FILE)
-        sandbox_id = state.get("sandbox_id") if state else None
-        if isinstance(sandbox_id, str) and sandbox_id:
+        state = _read_result(directory / files.STATE_FILE) or {}
+        # The agent's container first: Docker does not remove a network a container is still on.
+        removals = (("rm", "sandbox_id"), ("rm", "proxy_id"), ("network rm", "network"))
+        for command, key in removals:
+            name = state.get(key)
+            if not isinstance(name, str) or not name:
+                continue
+            argv = [*command.split(), "--force", name]
             remover = await asyncio.create_subprocess_exec(
                 "docker",
-                "rm",
-                "--force",
-                sandbox_id,
+                *argv,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
                 env=self._worker_env(),

@@ -4,8 +4,10 @@ Each test runs :class:`~honing.backends.slime.SlimeEpisodeRunner` with the real 
 in the slime agent environment (``scripts/setup-slime-agent-env.sh``, found through
 ``HONING_SLIME_AGENT_ENV``), on Docker. The policy is ``tests/fakes/sglang_generate.py``,
 the tokenizer ``tests/fakes/byte_tokenizer``, and the CLI ``tests/fakes/claude_code/claude``,
-installed by slime's own ``install_cli`` from fake Node and CLI tarballs. The real
-Claude Code CLI against this path is the next pull request's test.
+baked into the test image as the real CLI is into ``integrations/claude-code/Dockerfile``.
+The sandbox is on its restricted network, behind the egress proxy
+(``honing/backends/docker/egress.Dockerfile``), with a read-only root and small tmpfs
+mounts, as every episode's is.
 
 They skip without Docker or the environment; ``HONING_REQUIRE_DOCKER=1`` and
 ``HONING_REQUIRE_SLIME_AGENT=1`` turn the skips into failures.
@@ -14,15 +16,14 @@ They skip without Docker or the environment; ``HONING_REQUIRE_DOCKER=1`` and
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import io
+import base64
 import json
 import os
 import shutil
 import socket
 import subprocess
-import tarfile
 import time
+import uuid
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
@@ -42,12 +43,11 @@ from honing.core import EpisodeOutcome, HarnessFile, HarnessSpec, PolicyEndpoint
 from honing.harness.graders import CommandGrader
 from honing.harness.tasks import load_task_suite
 from tests.conftest import REPO_ROOT, require
+from tests.fakes import docker_images
 from tests.fakes.harness import StaticPolicyEndpoints
 from tests.fakes.model import FakeModelSource, FakeWorld
 from tests.fakes.sglang_generate import FakeSGLang, agent_script, write_call
 
-SANDBOX_DOCKERFILE = REPO_ROOT / "honing" / "backends" / "docker" / "sandbox.Dockerfile"
-CLI_DIR = REPO_ROOT / "tests" / "fakes" / "claude_code"
 TOKENIZER = REPO_ROOT / "tests" / "fakes" / "byte_tokenizer"
 SUITE = load_task_suite(REPO_ROOT / "integrations" / "python-bugfix" / "tasks" / "suite.jsonl")
 FIX = (REPO_ROOT / "integrations" / "python-bugfix" / "tasks" / "clamp" / "reference" / "clamp.py").read_text()
@@ -83,46 +83,18 @@ def agent_env() -> Path:
 
 
 @pytest.fixture(scope="module")
-def image() -> str:
-    """The sandbox image with python3, which the fake CLI runs on."""
-    if shutil.which("docker") is None or docker("info", check=False).returncode != 0:
-        require("docker", "no docker daemon is reachable")
-    base = f"honing-sandbox-test:{hashlib.sha256(SANDBOX_DOCKERFILE.read_bytes()).hexdigest()[:12]}"
-    if docker("image", "inspect", base, check=False).returncode != 0:
-        docker("build", "--quiet", "--tag", base, "--file", str(SANDBOX_DOCKERFILE), str(SANDBOX_DOCKERFILE.parent))
-    digest = hashlib.sha256(SANDBOX_DOCKERFILE.read_bytes() + (CLI_DIR / "Dockerfile").read_bytes()).hexdigest()
-    tag = f"honing-agent-test:{digest[:12]}"
-    if docker("image", "inspect", tag, check=False).returncode != 0:
-        docker("build", "--quiet", "--build-arg", f"BASE={base}", "--tag", tag, str(CLI_DIR))
-    return tag
-
-
-def _tarball(path: Path, entries: Mapping[str, str]) -> Path:
-    with tarfile.open(path, "w:gz" if path.suffix == ".tgz" else "w") as archive:
-        for name, text in entries.items():
-            data = text.encode()
-            info = tarfile.TarInfo(name)
-            info.size, info.mode = len(data), 0o755
-            archive.addfile(info, io.BytesIO(data))
-    return path
+def base_image() -> str:
+    return docker_images.sandbox_image()
 
 
 @pytest.fixture(scope="module")
-def cli_tarballs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
-    """Node and CLI tarballs in the layout slime's install_npm_cli unpacks; npm links the fake CLI."""
-    directory = tmp_path_factory.mktemp("cli")
-    npm = (
-        "#!/bin/bash\n"
-        'if [ "$1" = "--version" ]; then echo 10.0.0-fake; exit 0; fi\n'
-        'mkdir -p /usr/local/lib/fake-cli && tar xzf "${@: -1}" -C /usr/local/lib/fake-cli'
-        " && ln -sf /usr/local/lib/fake-cli/package/claude /usr/local/bin/claude\n"
-    )
-    node = _tarball(
-        directory / "node22.tar",
-        {"node-v22/bin/node": "#!/bin/bash\necho v22.0.0-fake\n", "node-v22/bin/npm": npm, "node-v22/bin/npx": npm},
-    )
-    cli = _tarball(directory / "cli.tgz", {"package/claude": (CLI_DIR / "claude").read_text()})
-    return {"SLIME_AGENT_NODE_TARBALL": str(node), "SLIME_AGENT_CC_TARBALL": str(cli)}
+def image() -> str:
+    return docker_images.agent_image()
+
+
+@pytest.fixture(scope="module")
+def proxy_image() -> str:
+    return docker_images.proxy_image()
 
 
 @pytest.fixture
@@ -131,22 +103,28 @@ def no_containers_left() -> Iterator[None]:
     left = docker("ps", "--all", "--filter", "name=honing-episode-", "--format", "{{.Names}}").stdout.split()
     for name in left:
         docker("rm", "--force", name, check=False)
-    assert left == [], f"containers left behind: {left}"
+    networks = docker("network", "ls", "--filter", "name=honing-episode-", "--format", "{{.Name}}").stdout.split()
+    for name in networks:
+        docker("network", "rm", "--force", name, check=False)
+    assert (left, networks) == ([], []), f"left behind: {left} {networks}"
 
 
 Make = Callable[..., SlimeEpisodeRunner]
 
 
 @pytest.fixture
-def make_runner(
-    agent_env: Path, image: str, cli_tarballs: dict[str, str], tmp_path: Path, no_containers_left: None
-) -> Make:
+def make_runner(agent_env: Path, image: str, proxy_image: str, tmp_path: Path, no_containers_left: None) -> Make:
     def make(
         base_url: str, *, environ: Mapping[str, str | None] | None = None, **overrides: object
     ) -> SlimeEpisodeRunner:
         settings: dict[str, object] = {
             "image": image,
             "limits": ContainerLimits(cpus=1.0, memory_bytes=512 * 2**20, pids=256),
+            "proxy_image": proxy_image,
+            "workspace_bytes": 64 * 2**20,
+            "tmp_bytes": 32 * 2**20,
+            "home_bytes": 32 * 2**20,
+            "process_headroom_bytes": 256 * 2**20,
             "time_budget_seconds": 120,
             "setup_timeout_seconds": 300,
             "worker_margin_seconds": 120,
@@ -165,7 +143,7 @@ def make_runner(
             episodes=tmp_path / "episodes",
             environ={
                 name: value
-                for name, value in {**os.environ, **cli_tarballs, "HF_HUB_OFFLINE": "1", **(environ or {})}.items()
+                for name, value in {**os.environ, "HF_HUB_OFFLINE": "1", **(environ or {})}.items()
                 if value is not None
             },
         )
@@ -277,9 +255,9 @@ def test_an_unreachable_policy_server_raises_before_any_sandbox(make_runner: Mak
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_an_image_without_the_cli_raises_when_the_install_is_off(make_runner: Make) -> None:
+def test_an_image_without_the_cli_raises(make_runner: Make, base_image: str) -> None:
     with FakeSGLang(SOLVES) as model, pytest.raises(AgentWorkerError, match="/usr/local/bin/claude does not run"):
-        run(make_runner(model.url, install_cli=False))
+        run(make_runner(model.url, image=base_image))
 
 
 @pytest.mark.integration
@@ -322,11 +300,13 @@ def docker_wrapper(directory: Path, cases: str) -> dict[str, str]:
 
 @pytest.mark.integration
 def test_the_worker_never_pulls_a_missing_image(make_runner: Make, tmp_path: Path) -> None:
-    # The runner's check finds the image; it is gone by the time the worker's sandbox looks.
+    # The runner's checks find the agent's image and the proxy's; the agent's is gone by the time the worker's
+    # sandbox looks, the third inspection.
     pulls, seen = tmp_path / "pulls", tmp_path / "inspected"
     cases = (
         f'  pull) echo "$*" >> "{pulls}"; exit 1 ;;\n'
-        f'  image) if [ -e "{seen}" ]; then echo "No such image" >&2; exit 1; fi; touch "{seen}" ;;'
+        f'  image) echo x >> "{seen}";'
+        f' if [ "$(wc -l < "{seen}")" -gt 2 ]; then echo "No such image" >&2; exit 1; fi ;;'
     )
     with FakeSGLang(SOLVES) as model, pytest.raises(AgentWorkerError, match="is not present; build or pull it first"):
         run(make_runner(model.url, environ=docker_wrapper(tmp_path, cases)))
@@ -336,36 +316,11 @@ def test_the_worker_never_pulls_a_missing_image(make_runner: Make, tmp_path: Pat
 @pytest.mark.integration
 @pytest.mark.slow
 def test_creating_the_sandbox_counts_against_the_setup_timeout(make_runner: Make, tmp_path: Path) -> None:
-    # A slow `docker create` stands in for a slow daemon. Without the CLI the rest of the setup fails within
-    # seconds ("does not run"), so only a timeout that covers creating the sandbox reports running past it.
+    # A slow `docker create` stands in for a slow daemon, for the proxy and the sandbox alike. The rest of
+    # the setup takes seconds, so only a timeout that covers creating them reports running past it.
     slow = docker_wrapper(tmp_path, "  create) sleep 30 ;;")
     with FakeSGLang(SOLVES) as model, pytest.raises(AgentWorkerError, match="setting up the sandbox ran past 10s"):
-        run(make_runner(model.url, setup_timeout_seconds=10, install_cli=False, environ=slow))
-    assert model.requests == []
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize(
-    ("environ", "message"),
-    [
-        (
-            {"SLIME_AGENT_NODE_TARBALL": None, "SLIME_AGENT_CC_TARBALL": None},
-            "SLIME_AGENT_NODE_TARBALL is not set; SLIME_AGENT_CC_TARBALL is not set",
-        ),
-        ({"SLIME_AGENT_CC_TARBALL": "/no/such/cli.tgz"}, "SLIME_AGENT_CC_TARBALL=/no/such/cli.tgz is not a file"),
-    ],
-)
-def test_missing_cli_tarballs_raise_before_any_sandbox(
-    make_runner: Make, tmp_path: Path, environ: Mapping[str, str | None], message: str
-) -> None:
-    # Slime's install_cli reads the tarballs with os.environ[...] once the sandbox is up; the worker
-    # checks them first, so the episode fails at once with the names, and no container is made.
-    started = time.monotonic()
-    with FakeSGLang(SOLVES) as model, pytest.raises(AgentWorkerError, match=f"cli.install is set, but {message}"):
-        run(make_runner(model.url, environ=environ))
-    assert time.monotonic() - started < 30
-    (directory,) = (tmp_path / "episodes").iterdir()
-    assert not (directory / files.STATE_FILE).exists()
+        run(make_runner(model.url, setup_timeout_seconds=10, environ=slow))
     assert model.requests == []
 
 
@@ -485,3 +440,141 @@ def test_a_tar_that_fails_fails_the_copy_out_command(image: str) -> None:
         check=False,
     )
     assert ok.returncode == 0, ok
+
+
+# --- the restricted network and the disk caps, through the worker -------------------------------------------------
+
+PROBE = REPO_ROOT / "tests" / "fakes" / "egress_probe.py"
+
+
+def probing(spec: Mapping[str, object]) -> str:
+    """A shell command for the fake CLI's ``RUN``: the probe, carried as base64 so no quoting can bite."""
+    code = base64.b64encode(PROBE.read_bytes()).decode()
+    return f"echo {code} | base64 -d > /tmp/probe.py && python3 /tmp/probe.py '{json.dumps(spec)}'"
+
+
+def host_gateway_address(image: str) -> str:
+    """The address ``host-gateway`` stands for: the Mac's side under colima, the bridge gateway on Linux."""
+    hosts = docker("run", "--rm", "--add-host", "probe-host:host-gateway", image, "getent", "hosts", "probe-host")
+    return hosts.stdout.split()[0]
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_the_agent_reaches_the_adapter_and_not_the_policy_server_the_host_or_the_internet(
+    make_runner: Make, image: str
+) -> None:
+    gateway = host_gateway_address(image)
+    with FakeSGLang(lambda prompt: "ok") as model:
+        port = int(model.url.rsplit(":", 1)[1].split("/")[0])
+        spec = {
+            "http": {"adapter": "$ANTHROPIC_BASE_URL/healthz"},
+            # SGLang itself, whose admin routes take no key: by name, and at the address host-gateway reaches.
+            "tcp": {
+                "sglang_by_name": ["host.docker.internal", port],
+                "sglang_by_address": [gateway, port],
+                "internet": ["1.1.1.1", 443],
+            },
+            "udp": {"dns_server": ["1.1.1.1", 53]},
+            "dns": [f"honing-{uuid.uuid4().hex}.example.com"],
+        }
+        # The probe expands $ANTHROPIC_BASE_URL itself: the URL the CLI was given, the proxy's.
+        model.reply = agent_script(write_call("/workspace/note.txt", "probing"), f"RUN {probing(spec)}")
+        outcome = run(make_runner(model.url))
+    out = Path(str(outcome.workspace_location))
+    assert (out / "run.code").read_text() == "0", (out / "run.out").read_text()
+    seen = json.loads((out / "run.out").read_text())
+    assert seen["http"]["adapter"].startswith("200"), seen
+    assert seen["tcp"] == {
+        "sglang_by_name": "no-answer",
+        "sglang_by_address": "unreachable",
+        "internet": "unreachable",
+    }
+    assert seen["udp"] == {"dns_server": "unreachable"}
+    assert list(seen["dns"].values()) == ["no-answer"]
+    assert [route["gateway"] for route in seen["routes"]] == ["00000000"], seen["routes"]
+    assert seen["ipv6"] == ["lo"]
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_an_agent_that_fills_its_workspace_gets_enospc_and_is_graded_on_what_it_left(
+    make_runner: Make, tmp_path: Path
+) -> None:
+    # 64 MiB of zeros into a 16 MiB working directory. The CLI cannot write run.out on the full disk either, so it
+    # crashes; the episode still ends as the agent's, with the workspace copied back at the cap.
+    fill = "dd if=/dev/zero of=/workspace/fill bs=1M count=64"
+    with FakeSGLang(agent_script(write_call("/workspace/note.txt", "filling"), f"RUN {fill}")) as model:
+        outcome = run(make_runner(model.url, workspace_bytes=16 * 2**20))
+    result = result_of(outcome)
+    assert result["status"] == "completed"
+    assert outcome.exit_code != 0
+    size = (Path(str(outcome.workspace_location)) / "fill").stat().st_size
+    assert 8 * 2**20 < size <= 16 * 2**20
+    assert "No space left on device" in Path(str(outcome.transcript_location)).read_text()
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_an_agent_that_makes_too_many_files_gets_enospc_and_is_graded_on_what_it_left(make_runner: Make) -> None:
+    # Empty files take no pages, so only the file cap stops them. With every inode of the working directory used,
+    # the CLI cannot create run.out either and crashes; the episode is still the agent's, copied back at the cap.
+    tiny = (
+        "python3 -c 'import os\n"
+        "for n in range(5000):\n"
+        '    os.close(os.open("/workspace/tiny-%d" % n, os.O_CREAT | os.O_WRONLY))\''
+    )
+    with FakeSGLang(agent_script(write_call("/workspace/note.txt", "filling"), f"RUN {tiny}")) as model:
+        outcome = run(make_runner(model.url, workspace_inodes=300))
+    result = result_of(outcome)
+    assert result["status"] == "completed"
+    assert outcome.exit_code != 0
+    made = list(Path(str(outcome.workspace_location)).glob("tiny-*"))
+    assert 250 < len(made) < 300
+    assert "No space left on device" in Path(str(outcome.transcript_location)).read_text()
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_an_agent_that_fills_tmp_waits_out_its_time_budget_and_is_graded(make_runner: Make) -> None:
+    # Slime's launcher writes its done marker to /tmp (sandbox.py:108 at the pin). With /tmp full the marker never
+    # appears, so slime waits until the budget runs out; the episode is graded on what the agent left.
+    fill = "dd if=/dev/zero of=/tmp/fill bs=1M count=64; echo dd=$?"
+    with FakeSGLang(agent_script(write_call("/workspace/note.txt", "filling"), f"RUN {fill}")) as model:
+        started = time.monotonic()
+        outcome = run(make_runner(model.url, time_budget_seconds=20))
+    assert time.monotonic() - started >= 20
+    result = result_of(outcome)
+    assert (result["status"], outcome.exit_code) == ("time_budget_exceeded", -1)
+    out = Path(str(outcome.workspace_location))
+    assert "No space left on device" in (out / "run.out").read_text()
+    assert (out / "note.txt").read_text() == "filling"
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_an_open_network_runs_the_episode_without_a_proxy(make_runner: Make, tmp_path: Path) -> None:
+    with FakeSGLang(SOLVES) as model:
+        outcome = run(make_runner(model.url, network="open"))
+    assert (outcome.exit_code, outcome.final_output) == (0, "Fixed clamp.")
+    (directory,) = (tmp_path / "episodes").iterdir()
+    state = json.loads((directory / files.STATE_FILE).read_text())
+    assert (state["proxy_id"], state["network"]) == (None, None)
+    assert "open bridge network" in (directory / files.LOG_FILE).read_text()
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_the_real_cli_runs_an_episode_on_the_restricted_network(make_runner: Make) -> None:
+    # integrations/claude-code/Dockerfile's image: the real CLI, which cannot reach npm's registry or anything but
+    # the adapter here. The fake model answers every call with plain text, so the CLI ends after one turn.
+    tag = "honing-claude-code:dev"
+    if docker("image", "inspect", tag, check=False).returncode != 0:
+        require("claude_code_image", f"build {tag} from integrations/claude-code/Dockerfile to run this")
+    with FakeSGLang(lambda prompt: "Nothing to change.") as model:
+        outcome = run(make_runner(model.url, image=tag))
+    result = result_of(outcome)
+    assert result["cli_version"] == "2.1.302 (Claude Code)"
+    assert (result["status"], outcome.exit_code, result["upstream_errors"]) == ("completed", 0, 0)
+    assert result["turns"] >= 1
+    assert outcome.final_output == "Nothing to change."

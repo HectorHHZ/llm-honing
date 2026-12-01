@@ -1,0 +1,20 @@
+# Claude Code agent image
+
+The image `SlimeEpisodeRunner` (`honing/backends/slime/agent_runner.py`) runs Claude Code episodes in. It has the
+sandbox's tools, Node 22.23.3, Claude Code 2.1.302 at `/usr/local/bin/claude`, and the `agent` user.
+
+```bash
+docker build -t honing-claude-code integrations/claude-code
+```
+
+The sandbox cannot install the CLI per episode: its root filesystem is read-only, and on its restricted network it
+reaches only the model adapter, not npm's registry, which serves the CLI's per-platform binary. So the CLI and the
+user are built in. Add what your tasks need on top, and set `AgentEpisodeSettings.image` to the result. The egress
+proxy's image is built separately:
+
+```bash
+docker build -t honing-egress -f honing/backends/docker/egress.Dockerfile honing/backends/docker
+```
+
+To change the CLI's version, change `CLAUDE_CODE_VERSION` in the Dockerfile and the version
+`tests/test_docker_egress.py` and `tests/test_slime_agent_worker.py` expect.
