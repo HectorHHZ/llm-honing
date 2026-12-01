@@ -75,8 +75,8 @@ OVERRIDE_KINDS = ("safety_projection", "permission_veto", "forced", "scripted", 
 #: Overrides that stand in for the policy's choice instead of changing it, so they can apply the selected action.
 _REPLACING_KINDS = ("forced", "scripted", "human")
 #: ``behavior``: a behavior sample, its label drawn from ``sampled_from``. ``label``: a label only, never a behavior
-#: sample (a teacher's answer, or a greedy choice with the reason ``greedy``). ``ineligible``: never trains, with a
-#: reason (a forced move, a scripted controller).
+#: sample (a teacher's answer with the reason ``teacher``, or a greedy choice with the reason ``greedy``).
+#: ``ineligible``: never trains, with a reason (a forced move, a scripted controller).
 ELIGIBILITY = ("behavior", "label", "ineligible")
 
 #: The tags Honing sets. A campaign's episodes carry the first five. A game

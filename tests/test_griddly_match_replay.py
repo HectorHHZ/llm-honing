@@ -719,15 +719,21 @@ def test_a_model_row_records_its_draw_the_applied_action_and_the_next_frame_and_
 
 @pytest.mark.functional
 @pytest.mark.parametrize(
-    ("policy", "drawn", "eligibility"), [("teacher", "greedy", "label"), ("baseline", None, "ineligible")]
+    ("policy", "drawn", "eligibility", "reason"),
+    [("teacher", "greedy", "label", "teacher"), ("baseline", None, "ineligible", "scripted")],
 )
 def test_a_teacher_row_is_a_label_and_a_scripted_one_no_policy_s_draw(
-    recorded: Callable[..., Path], policy: str, drawn: str | None, eligibility: str
+    recorded: Callable[..., Path], policy: str, drawn: str | None, eligibility: str, reason: str
 ) -> None:
     for row in jsonl(recorded(policy, level=1) / "decisions.jsonl"):
         action = reported(row)
         if not row["forced_action"]:
-            assert (action.sampled_from, action.eligibility, action.override) == (drawn, eligibility, None)
+            assert (action.sampled_from, action.eligibility, action.eligibility_reason, action.override) == (
+                drawn,
+                eligibility,
+                reason,
+                None,
+            )
 
 
 @pytest.mark.functional
