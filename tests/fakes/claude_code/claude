@@ -9,7 +9,9 @@ to it, and it offers one tool, ``Write``. It runs each tool call the model makes
 at the first reply without one. A final text ``EXIT <n>`` makes it exit with ``n``, and
 ``BACKGROUND`` makes it leave a process behind, in its own session, that keeps growing
 ``background.bin`` in the working directory (up to 16 MiB, then over again), so a tar that
-reads the directory while it runs sees the file change.
+reads the directory while it runs sees the file change. ``RUN <command>`` runs the command
+with ``sh -c`` in the working directory, as the agent, and writes its output to ``run.out``
+and its exit code to ``run.code`` there, as a shell tool would; the CLI then exits 0.
 
 Like the real CLI it prints stream-json events on stdout, ending with a ``result`` event
 (with a ``total_cost_usd`` that must not be recorded), and one line on stderr, which
@@ -110,6 +112,15 @@ def main(argv):
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+            if text.startswith("RUN "):
+                ran = subprocess.run(
+                    ["sh", "-c", text[len("RUN ") :]], stdin=subprocess.DEVNULL, capture_output=True, check=False
+                )
+                # Written before run.code, so a full disk leaves run.code missing rather than run.out.
+                with open("run.out", "wb") as handle:
+                    handle.write(ran.stdout + ran.stderr)
+                with open("run.code", "w", encoding="utf-8") as handle:
+                    handle.write(str(ran.returncode))
             emit(
                 {
                     "type": "result",
