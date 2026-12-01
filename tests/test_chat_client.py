@@ -46,7 +46,7 @@ class Stub(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        type(self).requests.append((self.path, dict(self.headers), body))
+        type(self).requests.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
         if self.delays_seconds:
             time.sleep(type(self).delays_seconds.pop(0))
         status = type(self).statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
@@ -260,7 +260,7 @@ def test_the_key_is_read_on_each_call_and_never_set_globally(stub: str, monkeypa
     monkeypatch.setenv(KEY_ENV, "sk-rotated")
     complete(chat)
 
-    assert [headers["Authorization"] for _, headers, _ in Stub.requests] == [f"Bearer {KEY}", "Bearer sk-rotated"]
+    assert [headers["authorization"] for _, headers, _ in Stub.requests] == [f"Bearer {KEY}", "Bearer sk-rotated"]
     assert litellm.api_key is None
     assert litellm.openai_key is None
     assert litellm.num_retries is None
