@@ -278,7 +278,7 @@ jobs:
           HONING_REQUIRE_SLIME: "1"
         run: |
           docker version
-          PYTHONPATH="$RUNNER_TEMP/slime" python -m pytest -m "not gpu" -rs tests/test_slime_sandbox.py tests/contracts
+          PYTHONPATH="$RUNNER_TEMP/slime" python -m pytest -m "not gpu" -rs tests/test_slime_sandbox.py tests/test_docker_grading.py tests/contracts
           test -z "$(docker ps --all --quiet --filter label=honing.sandbox=1)"
 
   test-agent-worker:
