@@ -347,7 +347,9 @@ command over a copy of the episode's workspace and reads its score and feedback.
 is a temporary directory on the host by default; with `DockerGrading`
 (`honing/backends/docker/grading.py`) it is a fresh container with no network, and the
 grader starts the agent's code behind `HONING_AGENT_EXEC`, as a user who can reach neither
-the grader's files nor its processes. An
+the grader's files nor its processes. On machines without Docker, `LandlockGrading`
+(`honing/backends/landlock/grading.py`) does the same with landlock and seccomp: the agent's
+code runs as the same user in a narrower landlock domain. An
 outcome's `failure` says there is nothing a grader can judge, for a reason that is the
 agent's or its harness's; `run_graded` records it with score 0 and that reason as feedback,
 without calling the grader.
