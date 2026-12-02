@@ -60,6 +60,7 @@ SCOPE_ABSTRACT_UNIX_SOCKET = 1 << 0
 SCOPE_SIGNAL = 1 << 1
 # The first ABI that scopes signals and abstract unix sockets: below it, agent code can signal the grader.
 SCOPED_ABI = 6
+# ABI 9 (FS_RESOLVE_UNIX) and 10 (UDP) would let landlock replace the AF_UNIX and UDP rules in seccomp_program.
 # Rights a rule on a regular file may hold; the kernel refuses directory rights there.
 _FILE_RIGHTS = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV
 READ = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR
