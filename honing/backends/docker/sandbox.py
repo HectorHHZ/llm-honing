@@ -248,13 +248,15 @@ async def _run(
     stdin: bytes | Path | None = None,
     timeout_seconds: float,
     max_output_bytes: int | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[int, bytes, bytes] | None:
     """Run a docker CLI command on the host. ``None`` means it ran past ``timeout_seconds`` and was killed.
 
     With ``max_output_bytes``, only the last that many bytes of stdout are kept, and
     of stderr its first ``_STDERR_HEAD_BYTES`` (where the markers are) and its last
     ``max_output_bytes``, so a command that prints without end cannot fill the
-    host's memory; it takes no ``stdin`` then.
+    host's memory; it takes no ``stdin`` then. ``env``, when given, is the command's whole
+    environment instead of this process's.
 
     The client is killed and reaped on every way out, cancellation included, so no
     transport is left to a closed loop. Killing the client does not stop what it
@@ -274,6 +276,7 @@ async def _run(
             stdin=source,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=None if env is None else dict(env),
         )
         data = stdin if isinstance(stdin, bytes) else None
         try:
