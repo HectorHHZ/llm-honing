@@ -22,9 +22,10 @@ time limit fails that case.
 
 Each child starts behind ``HONING_AGENT_EXEC``, the prefix the grading sandbox
 gives for running the agent's code. In a grading container
-(``honing/backends/docker/grading.py``) it runs the child as another user, who
-can neither look into this process nor open its files, and cannot write to the
-workspace. On the host (``LocalWorkspace``) it is empty: the agent's code then
+(``honing/backends/docker/grading.py``) it runs the child as another user, and
+under landlock (``honing/backends/landlock/grading.py``) in a narrower landlock
+domain; either way the child can neither look into this process nor open its
+files, and cannot write to the workspace. On the host (``LocalWorkspace``) it is empty: the agent's code then
 runs as the same user as this script, so it can still read the suite's own
 copy of the cases (through a parent process's ``/proc/<pid>/cwd``, for one) or
 this process's memory (``/proc/<pid>/mem``, or a debugger where the system

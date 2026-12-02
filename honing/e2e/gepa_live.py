@@ -434,19 +434,30 @@ def command_grader(
     timeout_seconds: float = 120.0,
     sandbox: Mapping[str, Any] | None = None,
 ) -> RecordingGrader:
-    """Grades on the host, or, with ``sandbox={"docker": {...}}``, in a fresh container per grade.
+    """Grades on the host, or in a sandbox per grade: ``{"docker": {...}}`` or ``{"landlock": {...}}``.
 
     The ``docker`` block holds :class:`~honing.backends.docker.grading.DockerGrading`'s
     settings (``image`` at least); see :func:`~honing.backends.docker.grading.docker_grading`.
+    The ``landlock`` block, for machines without Docker, holds
+    :class:`~honing.backends.landlock.grading.LandlockGrading`'s, all optional; see
+    :func:`~honing.backends.landlock.grading.landlock_grading`.
     """
     open_sandbox: SandboxOpener = local_workspace
     if sandbox is not None:
-        if set(sandbox) != {"docker"} or not isinstance(sandbox["docker"], Mapping):
-            raise ContractError(f'sandbox must be {{"docker": {{...}}}}, got {dict(sandbox)!r}')
+        kinds = {"docker", "landlock"}
+        if len(sandbox) != 1 or not set(sandbox) <= kinds or not isinstance(next(iter(sandbox.values())), Mapping):
+            raise ContractError(
+                f'sandbox must be {{"docker": {{...}}}} or {{"landlock": {{...}}}}, got {dict(sandbox)!r}'
+            )
         # Imported only when asked for, so the host path loads no backend.
-        from honing.backends.docker.grading import docker_grading
+        if "docker" in sandbox:
+            from honing.backends.docker.grading import docker_grading
 
-        open_sandbox = docker_grading(sandbox["docker"])
+            open_sandbox = docker_grading(sandbox["docker"])
+        else:
+            from honing.backends.landlock.grading import landlock_grading
+
+            open_sandbox = landlock_grading(sandbox["landlock"])
     grader = CommandGrader(_suite(context, manifest), open_sandbox=open_sandbox, timeout_seconds=timeout_seconds)
     return RecordingGrader(grader, _run_log(context))
 

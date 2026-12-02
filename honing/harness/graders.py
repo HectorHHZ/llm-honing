@@ -36,7 +36,7 @@ import shutil
 import signal
 import stat
 import tempfile
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass
 from functools import partial
@@ -92,6 +92,14 @@ class GraderStartError(HoningError):
     """
 
 
+class CommandStartError(Exception):
+    """:func:`run_command` could not start the command; ``error`` is why."""
+
+    def __init__(self, error: OSError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
 @dataclass(frozen=True)
 class CommandResult:
     """What one command produced. ``stdout`` and ``stderr`` are the tails a sandbox kept."""
@@ -115,8 +123,10 @@ class CommandSandbox(Protocol):
     ``HONING_AGENT_EXEC`` is a command prefix, as shell words, that a grader puts in
     front of any command that runs the agent's code: ``$HONING_AGENT_EXEC python3 ...``,
     or ``shlex.split`` from Python. A sandbox that isolates the agent's code from the
-    grader makes it run that code as another user (``setpriv ...`` in
-    :mod:`honing.backends.docker.grading`); one that does not, such as
+    grader makes it run that code where it cannot reach the grader's files or
+    processes: as another user (``setpriv ...`` in :mod:`honing.backends.docker.grading`),
+    or as the same user in a narrower landlock domain (``confine.py ...`` in
+    :mod:`honing.backends.landlock.grading`). One that does not, such as
     :class:`LocalWorkspace`, supplies it empty.
     """
 
@@ -289,58 +299,122 @@ class LocalWorkspace:
         }
         directory = str(self.workspace) if cwd is None else cwd
         try:
-            process = await asyncio.create_subprocess_exec(
-                *argv,
-                cwd=directory,
+            return await run_command(
+                argv,
                 env=environment,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                cwd=directory,
+                timeout_seconds=timeout_seconds,
+                max_output_bytes=max_output_bytes,
             )
-        except OSError as error:
-            if error.errno not in _EXEC_FILE_ERRNOS or not _started_from(
-                self.workspace, argv[0], directory, environment["PATH"]
-            ):
-                raise GraderStartError(f"the grader command {argv[0]!r} cannot start: {error}") from error
-            return CommandResult(exit_code=_NOT_RUNNABLE, stdout="", stderr=f"cannot run {argv[0]!r}: {error}")
-        if process.stdout is None or process.stderr is None:
-            raise ContractError("a grader command's stdout and stderr must be pipes")
-        stdout, stderr = bytearray(), bytearray()
-        readers = [
-            asyncio.ensure_future(_tail(process.stdout, max_output_bytes, stdout)),
-            asyncio.ensure_future(_tail(process.stderr, max_output_bytes, stderr)),
-        ]
-        waited = timed_out = False
-        try:
-            # Only the command itself is waited for: a background process it started
-            # can hold the pipes open long after the grade is printed.
-            try:
-                await asyncio.wait_for(_exit_code(process), timeout_seconds)
-            except asyncio.TimeoutError:
-                timed_out = True
-            waited = True
-        finally:
-            # Every way out, a cancelled grade included, stops everything the command
-            # started: it leads its own process group.
-            _kill_group(process.pid)
-            if not waited:
-                # Cancelled, or failed: reap the command and close its transport on this
-                # loop before the exception goes on, or both are left to a closed loop.
-                with suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(process.wait(), _DRAIN_SECONDS)
-                for reader in readers:
-                    reader.cancel()
-        exit_code = await _exit_code(process)
-        _, still_reading = await asyncio.wait(readers, timeout=_DRAIN_SECONDS)
-        for reader in still_reading:
-            reader.cancel()
-        return CommandResult(
-            exit_code=exit_code,
-            stdout=bytes(stdout).decode("utf-8", errors="replace"),
-            stderr=bytes(stderr).decode("utf-8", errors="replace"),
-            timed_out=timed_out,
+        except CommandStartError as failed:
+            return not_runnable(self.workspace, argv, directory, environment["PATH"], failed.error)
+
+
+def not_runnable(workspace: Path, argv: Sequence[str], cwd: str, search_path: str, error: OSError) -> CommandResult:
+    """What a command that could not start gives: exit 127 when the agent broke it, else :class:`GraderStartError`.
+
+    The agent can only have broken a file its workspace holds, and only in ways
+    ``exec`` reports about that file (``_EXEC_FILE_ERRNOS``).
+    """
+    if error.errno not in _EXEC_FILE_ERRNOS or not _started_from(workspace, argv[0], cwd, search_path):
+        raise GraderStartError(f"the grader command {argv[0]!r} cannot start: {error}") from error
+    return CommandResult(exit_code=_NOT_RUNNABLE, stdout="", stderr=f"cannot run {argv[0]!r}: {error}")
+
+
+async def _until_exit(
+    process: asyncio.subprocess.Process, check: Callable[[], Awaitable[str | None]] | None
+) -> str | None:
+    """Wait for the command to exit, or for ``check`` to give a reason to stop it, which is returned."""
+    while process.returncode is None:
+        if check is not None and (reason := await check()) is not None:
+            return reason
+        await asyncio.sleep(_EXIT_POLL_SECONDS)
+    return None
+
+
+async def _stop(process: asyncio.subprocess.Process, grace_seconds: float) -> None:
+    """Stop the command and its process group: SIGTERM first if it has ``grace_seconds`` to clean up, then SIGKILL."""
+    if grace_seconds > 0 and process.returncode is None:
+        with suppress(ProcessLookupError):
+            process.send_signal(signal.SIGTERM)
+        with suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(_exit_code(process), grace_seconds)
+    _kill_group(process.pid)
+
+
+async def run_command(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    cwd: str,
+    timeout_seconds: float,
+    max_output_bytes: int,
+    check: Callable[[], Awaitable[str | None]] | None = None,
+    grace_seconds: float = 0.0,
+    pass_fds: Sequence[int] = (),
+) -> CommandResult:
+    """Run ``argv`` in its own process group, keeping the tail of its output.
+
+    Raises :class:`CommandStartError` if it cannot start.
+
+    A timeout, or ``check`` returning a reason, stops it; the reason is added to
+    its stderr. ``grace_seconds`` lets a command that cleans up after itself (a
+    supervisor) do so on SIGTERM before its group is killed.
+    """
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=cwd,
+            env=dict(env),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+            pass_fds=tuple(pass_fds),
         )
+    except OSError as error:
+        raise CommandStartError(error) from error
+    if process.stdout is None or process.stderr is None:
+        raise ContractError("a grader command's stdout and stderr must be pipes")
+    stdout, stderr = bytearray(), bytearray()
+    readers = [
+        asyncio.ensure_future(_tail(process.stdout, max_output_bytes, stdout)),
+        asyncio.ensure_future(_tail(process.stderr, max_output_bytes, stderr)),
+    ]
+    waited = timed_out = False
+    reason = None
+    try:
+        # Only the command itself is waited for: a background process it started
+        # can hold the pipes open long after the grade is printed.
+        try:
+            reason = await asyncio.wait_for(_until_exit(process, check), timeout_seconds)
+        except asyncio.TimeoutError:
+            timed_out = True
+        waited = True
+    finally:
+        # Every way out, a cancelled grade included, stops everything the command
+        # started: it leads its own process group.
+        await _stop(process, grace_seconds)
+        if not waited:
+            # Cancelled, or failed: reap the command and close its transport on this
+            # loop before the exception goes on, or both are left to a closed loop.
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(process.wait(), _DRAIN_SECONDS)
+            for reader in readers:
+                reader.cancel()
+    exit_code = await _exit_code(process)
+    _, still_reading = await asyncio.wait(readers, timeout=_DRAIN_SECONDS)
+    for reader in still_reading:
+        reader.cancel()
+    error_text = bytes(stderr).decode("utf-8", errors="replace")
+    if reason is not None:
+        error_text = f"{error_text}\n{reason}" if error_text else reason
+    return CommandResult(
+        exit_code=exit_code,
+        stdout=bytes(stdout).decode("utf-8", errors="replace"),
+        stderr=error_text,
+        timed_out=timed_out,
+    )
 
 
 def _copy_regular_file(workspace: Path, source: str, destination: str) -> object:
@@ -517,7 +591,9 @@ class CommandGrader:
     directory included, and read what stays in the grader's memory
     (``/proc/<pid>/mem``, or a debugger where the system allows one). In a
     grading container (:mod:`honing.backends.docker.grading`) the prefix runs it
-    as another user, who can read neither the grader's files nor its processes.
+    as another user, and under :mod:`honing.backends.landlock.grading` in a
+    narrower landlock domain; either way it can read neither the grader's files
+    nor its processes.
     """
 
     def __init__(
