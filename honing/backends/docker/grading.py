@@ -154,6 +154,8 @@ class DockerWorkspace:
             timeout_seconds=timeout_seconds,
             max_output_bytes=max_output_bytes,
             workdir=directory,
+            # Only root can create files in PRIVATE, so the agent's code, run as agent_uid, cannot forge a refusal.
+            status_path=f"{PRIVATE}/start-{uuid.uuid4().hex}",
         )
         if result.not_runnable is not None:
             # The agent can delete or break what is in its workspace; anything else is the suite's or the image's.

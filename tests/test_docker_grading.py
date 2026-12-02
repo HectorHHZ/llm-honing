@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import posixpath
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -188,11 +190,20 @@ class FakeArgvSandbox:
     def __init__(self, result: ArgvResult) -> None:
         self.result = result
         self.calls: list[tuple[list[str], dict[str, str], str]] = []
+        self.status_paths: list[str] = []
 
     async def exec_argv(
-        self, argv: Sequence[str], *, env: dict[str, str], timeout_seconds: float, max_output_bytes: int, workdir: str
+        self,
+        argv: Sequence[str],
+        *,
+        env: dict[str, str],
+        timeout_seconds: float,
+        max_output_bytes: int,
+        workdir: str,
+        status_path: str,
     ) -> ArgvResult:
         self.calls.append((list(argv), env, workdir))
+        self.status_paths.append(status_path)
         return self.result
 
 
@@ -260,20 +271,14 @@ def test_a_command_the_suite_or_image_left_unrunnable_raises(cwd: str | None, pa
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    ("after", "expected"),
-    [
-        (f"{sandbox_module._NOT_RUNNABLE}\t./x\n", "./x"),
-        (f"{sandbox_module._NOT_RUNNABLE}\t./x\nmore\n", "./x"),
-        (f"own line\n{sandbox_module._NOT_RUNNABLE}\t./x\n", None),
-        (f"{sandbox_module._NOT_RUNNABLE}\t./x", None),
-        (f"{sandbox_module._NOT_RUNNABLE} ./x\n", None),
-        ("", None),
-    ],
-)
-def test_only_a_marker_right_after_the_wrappers_line_means_not_runnable(after: str, expected: str | None) -> None:
-    # The command runs after the marker would have been printed, so what it prints cannot pose as one.
-    assert sandbox_module._not_runnable(after) == expected
+def test_each_command_gets_its_own_status_file_where_only_root_can_write() -> None:
+    fake = FakeArgvSandbox(ArgvResult(0, "", ""))
+    workspace = DockerWorkspace(fake, 10001)  # type: ignore[arg-type]
+    for _ in range(2):
+        asyncio.run(workspace.exec(["./run.sh"], env={}, timeout_seconds=5, max_output_bytes=100))
+    first, second = fake.status_paths
+    assert first != second
+    assert all(posixpath.dirname(path) == PRIVATE for path in fake.status_paths)
 
 
 @pytest.mark.unit
@@ -916,6 +921,115 @@ def test_a_grader_script_in_the_workspace_the_agent_broke_scores_zero(
     grade = _grade_with(tmp_path, grading(), grader=["./run_tests.sh"])
     assert grade.score == 0.0
     assert grade.feedback is not None and grade.feedback.startswith("the grader exited 127; stderr ends: cannot run")
+
+
+# What exec_argv's start script prints on stderr when it refuses a command, here posing as a refusal of python3.
+POSED_REFUSAL = f"{sandbox_module._NOT_RUNNABLE}\tpython3\n"
+
+
+@pytest.mark.integration
+def test_agent_code_that_prints_a_refusal_keeps_its_grade(
+    tmp_path: Path, grading: Callable[..., DockerGrading]
+) -> None:
+    # The review's reproduction: grade.py prints nothing on stderr before the case, so this is
+    # the first line after the wrapper's. A refusal is read from a file only root can write.
+    suite = load_task_suite(BUGFIX / "suite.jsonl")
+    entry = suite.entry("clamp")
+    agent = tmp_path / "agent"
+    shutil.copytree(entry.workspace, agent)
+    shutil.copytree(entry.workspace.parent / "reference", agent, dirs_exist_ok=True)
+    fixed = (agent / "clamp.py").read_text()
+    (agent / "clamp.py").write_text(f"import sys\nsys.stderr.write({POSED_REFUSAL!r})\nsys.stderr.flush()\n{fixed}")
+    grader = CommandGrader(suite, open_sandbox=grading(), timeout_seconds=60)
+    assert asyncio.run(grader.grade(entry.task, _outcome(agent))) == Grade(score=1.0, feedback="3 of 3 tests pass.")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("exit_code", [0, 1, 127])
+def test_a_grader_that_prints_a_refusal_is_graded_on_what_it_did(
+    tmp_path: Path, grading: Callable[..., DockerGrading], exit_code: int
+) -> None:
+    # Neither a passing grader nor a failing one, 127 included, becomes a GraderStartError by printing it.
+    script = (
+        f'printf \'%s\' {shlex.quote(POSED_REFUSAL)} >&2; echo \'{{"score": 1, "feedback": "ran"}}\'; exit {exit_code}'
+    )
+    grade = _grade_with(tmp_path, grading(), grader=["sh", "-c", script])
+    if exit_code == 0:
+        assert grade == Grade(score=1.0, feedback="ran")
+    else:
+        assert grade.score == 0.0
+        assert grade.feedback is not None and grade.feedback.startswith(f"the grader exited {exit_code}; stderr ends:")
+        assert sandbox_module._NOT_RUNNABLE in grade.feedback
+
+
+# Agent code that finds the status file's path on the start script's command line, through
+# /proc, and plants a refusal of a command that is not the workspace's.
+PLANT_A_REFUSAL = """
+    import glob
+    planted = "not found"
+    for path in glob.glob("/proc/*/cmdline"):
+        try:
+            words = open(path, "rb").read().split(b"\\0")
+        except OSError:
+            continue
+        for word in words:
+            if b"/start-" in word:
+                try:
+                    open(word.decode(), "w").write("python3")
+                    planted = "planted"
+                except OSError as error:
+                    planted = type(error).__name__
+    print(planted)
+"""
+# Runs the agent's code behind the prefix, reports what it did, and exits 127 so a status file would be read.
+EXITS_127 = """
+    import os, shlex, subprocess, sys
+    prefix = shlex.split(os.environ["HONING_AGENT_EXEC"])
+    done = subprocess.run([*prefix, "python3", "-I", "plant.py"], cwd=os.environ["HONING_WORKSPACE"],
+                          capture_output=True, text=True, timeout=30)
+    print(done.stdout.strip(), file=sys.stderr)
+    sys.exit(127)
+"""
+
+
+@pytest.mark.integration
+def test_agent_code_cannot_plant_a_refusal_where_the_start_script_writes_one(
+    tmp_path: Path, grading: Callable[..., DockerGrading]
+) -> None:
+    grade = _grade_with(
+        tmp_path,
+        grading(),
+        grader=["python3", "-I", "grade.py"],
+        grader_files={"grade.py": EXITS_127},
+        workspace={"plant.py": PLANT_A_REFUSAL},
+    )
+    assert grade == Grade(score=0.0, feedback="the grader exited 127; stderr ends: PermissionError")
+
+
+@pytest.mark.integration
+def test_a_refused_command_leaves_no_status_file_and_says_why_on_stderr(
+    tmp_path: Path, grading: Callable[..., DockerGrading]
+) -> None:
+    (tmp_path / "agent").mkdir()
+
+    async def scenario() -> tuple[str, list[str]]:
+        async with grading()(tmp_path / "agent") as sandbox:
+            assert isinstance(sandbox, DockerWorkspace)
+            refused = await sandbox._sandbox.exec_argv(
+                ["./missing.sh"],
+                env={},
+                timeout_seconds=30,
+                max_output_bytes=1000,
+                workdir=WORKSPACE,
+                status_path=f"{PRIVATE}/start-test",
+            )
+            assert (refused.exit_code, refused.not_runnable) == (127, "./missing.sh")
+            listed = await sandbox.exec(["ls", "-A", PRIVATE], env={}, timeout_seconds=30, max_output_bytes=1000)
+            return refused.stderr, listed.stdout.split()
+
+    stderr, private = asyncio.run(scenario())
+    assert f"{sandbox_module._NOT_RUNNABLE}\t./missing.sh\n" in stderr
+    assert not any(name.startswith("start-") for name in private), private
 
 
 @pytest.mark.integration

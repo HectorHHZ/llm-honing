@@ -90,14 +90,19 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WRITE_SCRIPT = 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"'
 _EXTRACT_SCRIPT = 'mkdir -p -- "$1" && exec tar -x -f - -C "$1" --no-same-owner'
 # ``exec_argv`` starts its argv through this script, which finds the executable as ``exec``
-# would and, when ``exec`` would refuse it, prints ``_NOT_RUNNABLE``, a tab, and the path it
-# tried (the first file found on PATH, or the name as given) on stderr and exits 127, instead
-# of starting it. Refused: no such file, not an executable regular file, a ``#!`` line whose
+# would and, when ``exec`` would refuse it, writes the path it tried (the first file found on
+# PATH, or the name as given) to the status file named by ``$0`` and exits 127, instead of
+# starting it. Refused: no such file, not an executable regular file, a ``#!`` line whose
 # interpreter is not one, and a file that is neither a script nor an ELF program (``exec``'s
-# ENOEXEC, which ``sh`` would otherwise run as a shell script). It prints nothing before a
-# command that starts, so the line can only come right after the wrapper's; anything the
-# command prints comes later.
+# ENOEXEC, which ``sh`` would otherwise run as a shell script). The status goes to a file and
+# not to stderr because the command shares stderr with whatever it starts, the agent's code
+# included, which could print the same line. The line it prints on stderr, ``_NOT_RUNNABLE``,
+# a tab and the path, is for people reading the output and is never parsed.
 _NOT_RUNNABLE = "honing-sandbox-not-runnable"
+_NOT_RUNNABLE_CODE = 127
+# Prints the status file and removes it; exits ``_NO_STATUS_CODE`` when there is none.
+_NO_STATUS_CODE = 3
+_READ_STATUS_SCRIPT = '[ -e "$1" ] || exit 3; cat -- "$1" && rm -f -- "$1"'
 _RESOLVE_SCRIPT = """name=$1
 case $name in
 */*) found=$name ;;
@@ -127,11 +132,12 @@ if [ -n "$found" ] && [ -f "$found" ] && [ -x "$found" ]; then
   fi
 fi
 if [ -n "$runnable" ]; then exec "$@"; fi
-printf '%s\\t%s\\n' "$0" "${found:-$name}" >&2
+printf '%s' "${found:-$name}" > "$0"
+printf '%s\\t%s\\n' honing-sandbox-not-runnable "${found:-$name}" >&2
 exit 127
 """
 # How much of the start of stderr ``exec_argv`` keeps besides its end: enough for the
-# CLI's own warnings and the two marker lines.
+# CLI's own warnings and the wrapper's line.
 _STDERR_HEAD_BYTES = 4096
 
 
@@ -189,8 +195,8 @@ class ArgvResult:
     """What :meth:`LocalContainerSandbox.exec_argv` ran.
 
     ``not_runnable`` is the path the command could not start from (``exec_argv``'s
-    script found no executable file there); the command then never ran, and
-    ``exit_code`` is 127.
+    script found no executable file there and said so in its status file); the
+    command then never ran, and ``exit_code`` is 127.
     """
 
     exit_code: int
@@ -327,13 +333,6 @@ def _without_started(err: str) -> str | None:
     """``err`` without the wrapper's line, or ``None`` if it has none and the command never ran."""
     parts = _split_started(err)
     return None if parts is None else parts[0] + parts[1]
-
-
-def _not_runnable(after_started: str) -> str | None:
-    """The path ``_RESOLVE_SCRIPT`` reported it could not start, if its line comes right after the wrapper's."""
-    line, newline, _ = after_started.partition("\n")
-    marker, tab, path = line.partition("\t")
-    return path if newline and tab and marker == _NOT_RUNNABLE else None
 
 
 def _decode(data: bytes) -> str:
@@ -638,6 +637,7 @@ class LocalContainerSandbox:
         timeout_seconds: float,
         max_output_bytes: int,
         workdir: str,
+        status_path: str,
         user: str = "root",
     ) -> ArgvResult:
         """Run ``argv`` as ``user`` in ``workdir``, not through a shell, keeping the end of its output.
@@ -647,6 +647,11 @@ class LocalContainerSandbox:
         command past it is reported (``timed_out``) rather than raised. When ``argv[0]``
         names no file the command could start from, it is reported (``not_runnable``)
         and nothing runs. :class:`SandboxError` means Docker could not run it.
+
+        ``status_path`` is a file in the container, not yet there, where the start
+        script records a command it refused. Nothing the command starts may be able to
+        create it: put it in a directory only ``user`` can write, and give each call
+        its own. It is read, and removed, only when the command exits 127.
         """
         if timeout_seconds <= 0 or not argv:
             raise ValueError(f"exec_argv needs a command and a positive timeout, not {argv!r}, {timeout_seconds}")
@@ -654,7 +659,7 @@ class LocalContainerSandbox:
         wrapped = ["timeout", "--kill-after", str(_KILL_AFTER_SECONDS), limit, "sh", "-c", _RESOLVE_SCRIPT]
         started = time.monotonic()
         result = await self._exec_split(
-            [*wrapped, _NOT_RUNNABLE, *argv],
+            [*wrapped, status_path, *argv],
             user=user,
             env=env,
             stdin=None,
@@ -665,12 +670,30 @@ class LocalContainerSandbox:
         if result is None:
             return ArgvResult(exit_code=-1, stdout="", stderr="", timed_out=True)
         code, out, (before, after) = result
-        path = _not_runnable(after)
+        path = await self._refused(status_path, user) if code == _NOT_RUNNABLE_CODE else None
         if path is not None:
             return ArgvResult(exit_code=code, stdout=out, stderr=before + after, not_runnable=path)
         # A command can exit 124 by itself; one that did so before its limit was not stopped.
         timed_out = code in _TIMED_OUT_CODES and time.monotonic() - started >= timeout_seconds
         return ArgvResult(exit_code=code, stdout=out, stderr=before + after, timed_out=timed_out)
+
+    async def _refused(self, status_path: str, user: str) -> str | None:
+        """The path ``_RESOLVE_SCRIPT`` wrote to ``status_path``, removing the file, or ``None`` if it wrote none."""
+        result = await self._exec(
+            ["sh", "-c", _READ_STATUS_SCRIPT, "sh", status_path],
+            user=user,
+            env=None,
+            stdin=None,
+            timeout_seconds=_FILE_SECONDS,
+        )
+        if result is None:
+            raise SandboxError(f"reading {status_path} did not finish in {_FILE_SECONDS:.0f}s")
+        code, out, err = result
+        if code == _NO_STATUS_CODE:
+            return None
+        if code != 0:
+            raise SandboxError(f"cannot read {status_path} as {user} (exit={code}): {err[-500:]}")
+        return out
 
     async def extract(self, archive: Path, directory: str) -> None:
         """Unpack the tar file ``archive`` from the host into ``directory``, as root, creating it.
