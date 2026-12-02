@@ -14,15 +14,17 @@
 // (honing/backends/reef/records.py).
 
 // How the round chose: a rollout samples the model's own probabilities, and is
-// a behavior sample. An evaluation takes the most probable option (of the
-// admissible motions, for a motion), and its choice, like a teacher's answer,
-// trains as a label only, never as a behavior sample.
+// a behavior sample. A teacher's answer trains as a label only. An evaluation
+// takes the most probable option (of the admissible motions, for a motion) to
+// measure the policy, and never trains: how a choice was made does not make an
+// evaluation's round training data (#259). The episode's split, which Honing's
+// data provider checks as well, says whether it was played for training.
 const POLICY = {
     rollout: { sampled_from: "model", eligibility: "behavior" },
     evaluation: {
         sampled_from: "greedy",
-        eligibility: "label",
-        eligibility_reason: "greedy",
+        eligibility: "ineligible",
+        eligibility_reason: "evaluation",
     },
     "teacher-demonstration": {
         sampled_from: "greedy",
