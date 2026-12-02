@@ -99,7 +99,10 @@ export const TAG_NAMES = [
     "harness",
     "policy",
     "game",
+    "split",
 ];
+// What an episode was played for: SPLITS in honing/backends/reef/records.py.
+export const SPLITS = ["train", "val", "heldout", "demonstration"];
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 // The match asks with no network delay: game time stops while a seat waits.
 const RTT_MS = 0;
@@ -125,7 +128,8 @@ export const PLATFORM = {
 };
 export const stateHash = (state) => sha256(canonicalJSON(state));
 
-// --reef-tags, checked: a JSON object of TAG_NAMES to non-empty strings without surrounding spaces.
+// --reef-tags, checked: a JSON object of TAG_NAMES to non-empty strings without surrounding spaces, with any
+// split one of SPLITS.
 export function parseTags(text) {
     let tags;
     try {
@@ -145,6 +149,8 @@ export function parseTags(text) {
                 `--reef-tags: ${name} must be a non-empty string without surrounding spaces`,
             );
     }
+    if ("split" in tags && !SPLITS.includes(tags.split))
+        throw Error(`--reef-tags: split ${tags.split} is not one of ${SPLITS}`);
     return tags;
 }
 

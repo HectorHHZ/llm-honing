@@ -76,12 +76,18 @@ OVERRIDE_KINDS = ("safety_projection", "permission_veto", "forced", "scripted", 
 _REPLACING_KINDS = ("forced", "scripted", "human")
 #: ``behavior``: a behavior sample, its label drawn from ``sampled_from``. ``label``: a label only, never a behavior
 #: sample (a teacher's answer with the reason ``teacher``, or a greedy choice with the reason ``greedy``).
-#: ``ineligible``: never trains, with a reason (a forced move, a scripted controller).
+#: ``ineligible``: never trains, with a reason (a forced move, a scripted controller, a tank evaluation's choice).
 ELIGIBILITY = ("behavior", "label", "ineligible")
 
-#: The tags Honing sets. A campaign's episodes carry the first five. A game
+#: The tags Honing sets. A campaign's episodes carry the first five and ``split``. A game
 #: outside a campaign tags ``game``, and its scenario names the rest.
-TAG_NAMES = ("episode", "task", "release", "harness", "policy", "game")
+TAG_NAMES = ("episode", "task", "release", "harness", "policy", "game", "split")
+#: What an episode was played for, as its ``split`` tag says: a training task, a validation task (a gate's), a
+#: held-out task, or a demonstration designated for training. A tank task's split is its suite's.
+SPLITS = ("train", "val", "heldout", "demonstration")
+#: The splits whose episodes may train (#259). A validation or held-out episode, or one with no split, never does,
+#: whatever its actions say: how a choice was made does not make its episode training data.
+TRAINING_SPLITS = ("train", "demonstration")
 TAG_HEADER_PREFIX = "x-reef-tag-"
 
 #: Reef's import route takes 1 to 1000 records and at most 10 MiB a request
@@ -571,6 +577,8 @@ def _checked_tags(tags: Mapping[str, str]) -> dict[str, str]:
         raise ContractError(f"unknown tags {sorted(unknown)}; Honing's tags are {list(TAG_NAMES)}")
     for name, value in tags.items():
         _require_text(value, f"the {name} tag")
+    if "split" in tags and tags["split"] not in SPLITS:
+        raise ContractError(f"the split tag {tags['split']!r} is not one of {list(SPLITS)}")
     return {name: tags[name] for name in TAG_NAMES if name in tags}
 
 
@@ -620,8 +628,10 @@ __all__ = [
     "MAX_BATCH_BYTES",
     "MAX_BATCH_RECORDS",
     "OVERRIDE_KINDS",
+    "SPLITS",
     "TAG_HEADER_PREFIX",
     "TAG_NAMES",
+    "TRAINING_SPLITS",
     "DecisionAction",
     "EpisodeReport",
     "Override",

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,8 @@ from honing.backends.reef import (
     EPISODE_FORMAT,
     EPISODE_VERSION,
     MAX_BATCH_RECORDS,
+    SPLITS,
+    TRAINING_SPLITS,
     DecisionAction,
     EpisodeReport,
     Override,
@@ -22,11 +26,23 @@ from honing.backends.reef import (
     episode_report_id,
     tag_headers,
 )
+from honing.backends.reef.tank import run_tags
 from honing.backends.tank.decisions import decisions_from_log
 from honing.core import ContractError
 
 FIXTURES = sorted((Path(__file__).parent / "fixtures" / "decision_traces").glob("*/decisions.jsonl"))
 TAGS = {"episode": "s3114-a", "task": "tank-3114", "release": "r1", "harness": "h1", "policy": "c0ffee"}
+
+
+def import_tank_runs(argv: list[str]) -> int:
+    """``scripts/reef/import_tank_runs.py``'s ``main``."""
+    path = Path(__file__).resolve().parents[1] / "scripts/reef/import_tank_runs.py"
+    spec = importlib.util.spec_from_file_location("import_tank_runs", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    result: int = module.main(argv)
+    return result
 
 
 def rows(log: Path) -> list[dict[str, Any]]:
@@ -105,12 +121,38 @@ def test_a_report_reads_back_whole() -> None:
         ({"task": "t"}, "episode tag"),
         ({"episode": "ep", "seat": "blue"}, "unknown tags"),
         ({"episode": "ep", "task": " t"}, "task tag"),
+        ({"episode": "ep", "split": "validation"}, "split tag 'validation' is not one of"),
     ],
 )
 @pytest.mark.unit
 def test_tags_are_refused(tags: dict[str, str], message: str) -> None:
     with pytest.raises(ContractError, match=message):
         RecordedDecision.from_row(rows(FIXTURES[0])[0], tags)
+
+
+@pytest.mark.unit
+def test_a_record_carries_what_its_episode_was_played_for() -> None:
+    for split in SPLITS:
+        decision = RecordedDecision.from_row(rows(FIXTURES[0])[0], {"episode": "ep", "split": split})
+        assert RecordedDecision.from_payload(decision.payload()).tags["split"] == split
+    assert set(TRAINING_SPLITS) == {"train", "demonstration"} < set(SPLITS)
+
+
+@pytest.mark.unit
+def test_an_import_takes_the_split_the_run_was_played_as_and_refuses_another(tmp_path: Path) -> None:
+    run = tmp_path / "tank-val-s2001-red--h--p--abc"
+    shutil.copytree(FIXTURES[0].parent, run)
+    manifest = json.loads((run / "manifest.json").read_text())
+    assert run_tags(run) == {"episode": run.name, "task": "tank-val-s2001-red"}
+    assert run_tags(run, split="demonstration")["split"] == "demonstration"
+
+    (run / "manifest.json").write_text(json.dumps({**manifest, "reef_tags": {"episode": "e", "split": "val"}}))
+    assert run_tags(run)["split"] == "val"
+    assert run_tags(run, split="val")["split"] == "val"
+    with pytest.raises(ContractError, match="was played as split val, not demonstration"):
+        run_tags(run, split="demonstration")
+    with pytest.raises(ContractError, match="was played as split val"):
+        import_tank_runs([str(run), "--out", str(tmp_path / "records.jsonl"), "--split", "train"])
 
 
 @pytest.mark.unit

@@ -155,7 +155,7 @@ test("a change the controller did not report is an override of no kind, with no 
         assert.deepEqual(action.override, unexplained);
 });
 
-test("the round's kind says how the choice was drawn and whether it is a behavior sample", () => {
+test("the round's kind says how the choice was drawn and whether it trains", () => {
     const one = (kind) =>
         actions(plansResponse({}), applied("forward_none", false), kind)[0];
     assert.deepEqual(
@@ -168,7 +168,8 @@ test("the round's kind says how the choice was drawn and whether it is a behavio
             one("evaluation").eligibility,
             one("evaluation").eligibility_reason,
         ],
-        ["greedy", "label", "greedy"],
+        // An evaluation measures the policy, so it never trains, not even as a label (#259).
+        ["greedy", "ineligible", "evaluation"],
     );
     assert.deepEqual(
         [
