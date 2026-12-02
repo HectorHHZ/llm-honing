@@ -1,5 +1,5 @@
 {
-  "description": "tank_dry_run.json with Reef recording on (#137, #228): its decision servers record every answered decision in Reef (#223), its grader posts every graded episode's report (#225), and the sft move trains on the job data Reef's recipe spools (#226, #227) instead of teacher rounds. Before it runs, a Reef of integrations/reef/deployment.yaml serves on reef_url with REEF_TOKEN, and HONING_REEF_SPOOL names its spool directory. tests/test_reef_dry_run.py runs it against a real Reef and checks every stage.",
+  "description": "tank_dry_run.json with Reef recording on (#137, #228): its decision servers record every answered decision in Reef (#223), its grader posts every graded episode's report (#225), and the sft move trains on the job data Reef's recipe spools (#226, #227) instead of teacher rounds. The sft move comes after the grpo move, because only training episodes train (#259): the harness move's rounds are evaluations and its gate's are validation, so the sft move skips their jobs and trains on the grpo move's rollouts. Before it runs, a Reef of integrations/reef/deployment.yaml serves on reef_url with REEF_TOKEN, and HONING_REEF_SPOOL names its spool directory. tests/test_reef_dry_run.py runs it against a real Reef and checks every stage.",
   "integration_dir": "integrations/tank-war",
   "suite": "tasks/suite.jsonl",
   "work_dir": "runs/tank-e2e-dry-run-reef",
@@ -11,8 +11,8 @@
   "budget": {"unit": "usd", "limit": 50.0, "gpu_hour_usd": 2.5},
   "schedule": [
     {"kind": "harness", "label": "gepa"},
-    {"kind": "train", "algorithm": "sft", "steps": 1, "contract": "typed_decisions"},
-    {"kind": "train", "algorithm": "grpo", "steps": 1, "contract": "typed_decisions"}
+    {"kind": "train", "algorithm": "grpo", "steps": 1, "contract": "typed_decisions"},
+    {"kind": "train", "algorithm": "sft", "steps": 1, "contract": "typed_decisions"}
   ],
   "requires": {"env": ["REEF_TOKEN", "HONING_REEF_SPOOL"], "commands": ["node"], "paths": []},
   "components": {

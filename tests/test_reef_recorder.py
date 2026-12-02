@@ -564,7 +564,8 @@ def test_every_request_of_a_tank_round_is_one_reef_record_matching_its_decision_
     assert outcome.exit_code == 0
     run = Path(outcome.workspace_location)  # type: ignore[arg-type]
     tags = json.loads((run / "manifest.json").read_text())["reef_tags"]
-    assert set(tags) == {"episode", "task", "harness", "policy"} and tags["task"] == task.task_id
+    assert set(tags) == {"episode", "task", "harness", "policy", "split"} and tags["task"] == task.task_id
+    assert tags["split"] == "val"
     rows = [json.loads(line) for line in (run / "decisions.jsonl").read_text().splitlines()]
     assert rows
     counts: dict[str, Any] = {}
