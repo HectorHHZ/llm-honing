@@ -738,7 +738,9 @@ def test_agent_code_cannot_escape_through_the_users_systemd(
     )
     report = _report(grade)
     assert report["read"] == ""
-    assert "Failed to connect to bus" in str(report["error"])
+    # systemd words the failure differently by version ("Failed to connect to bus" on Orchard, "... user scope bus
+    # via local transport" on CI's); the reason is the filter's EAFNOSUPPORT either way.
+    assert "Address family not supported by protocol" in str(report["error"])
 
 
 SEND_SIGNAL = """
