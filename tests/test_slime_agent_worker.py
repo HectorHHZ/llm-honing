@@ -541,9 +541,12 @@ def test_an_agent_that_fills_tmp_waits_out_its_time_budget_and_is_graded(make_ru
     # appears, so slime waits until the budget runs out; the episode is graded on what the agent left.
     fill = "dd if=/dev/zero of=/tmp/fill bs=1M count=64; echo dd=$?"
     with FakeSGLang(agent_script(write_call("/workspace/note.txt", "filling"), f"RUN {fill}")) as model:
-        started = time.monotonic()
+        started, started_wall = time.monotonic(), time.time()
         outcome = run(make_runner(model.url, time_budget_seconds=20))
-    assert time.monotonic() - started >= 20
+    # Slime's deadline is on the wall clock (time.time(), sandbox.py:73 at the pin), which a clock step can move,
+    # while the monotonic clock stops when the machine sleeps (macOS). A step or a pause shortens one of them, never
+    # both, so slime waited out its budget if either shows 20 s; it fell 1.25 s short on the monotonic clock alone.
+    assert max(time.monotonic() - started, time.time() - started_wall) >= 20
     result = result_of(outcome)
     assert (result["status"], outcome.exit_code) == ("time_budget_exceeded", -1)
     out = Path(str(outcome.workspace_location))
