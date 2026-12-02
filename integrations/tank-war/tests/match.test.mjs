@@ -470,7 +470,12 @@ test("a round without --reef-tags sends no tag headers and records none", async 
 
 test("--reef-tags must be an object of Honing's tags to non-empty strings", () => {
     assert.deepEqual(parseTags('{"episode": "e"}'), { episode: "e" });
+    assert.deepEqual(parseTags('{"episode": "e", "split": "val"}'), {
+        episode: "e",
+        split: "val",
+    });
     for (const [text, message] of [
+        ['{"split": "validation"}', /split validation is not one of/],
         ["not json", /not JSON/],
         ["[1]", /JSON object/],
         ['{"seat": "red"}', /unknown tag seat/],

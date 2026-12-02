@@ -140,7 +140,13 @@ def reef(tmp_path: Path) -> Iterator[Reef]:
 
 
 def tags(log: Path) -> dict[str, str]:
-    return {"episode": log.parent.name, "task": f"task-{log.parent.name}", "release": "r1", "harness": "h1"}
+    return {
+        "episode": log.parent.name,
+        "task": f"task-{log.parent.name}",
+        "release": "r1",
+        "harness": "h1",
+        "split": "train",
+    }
 
 
 def score(log: Path) -> float:
@@ -191,11 +197,11 @@ def test_episodes_reach_the_spool_once_and_reef_publishes_nothing(reef: Reef) ->
     for index, log in enumerate(FIXTURES):
         push_episode(reef, log, tags(log), version=1 if index else 2)
 
-    # One job at a time: the second waits until Honing consumes the first. A logprob contract's marker finishes the
-    # job as the marker from before the two kinds does, so an all-greedy job a logprob move passes over blocks nothing.
+    # One job at a time: the second waits until Honing consumes or skips the first. A skip marker finishes the job
+    # as the consumed marker does, so a job a move finds nothing to train on blocks nothing (#259).
     wait(lambda: len(reef.spooled()) == 1, 60, "no job data was spooled")
     first = reef.spooled()[0]
-    reef.consume(first, ".consumed-rl")
+    reef.consume(first, ".skipped-rl")
     wait(lambda: len(reef.spooled()) == 2, 60, "the second episode's job data was not spooled")
     wait(lambda: reef.jobs()[first["job_id"]] == "finished", 60, "a consumed job did not finish")
 
@@ -223,7 +229,7 @@ def test_episodes_reach_the_spool_once_and_reef_publishes_nothing(reef: Reef) ->
     reef.start()
     second = reef.spooled()[1]
     wait(lambda: reef.jobs().get(second["job_id"]) == "running", 60, "the running job did not resume")
-    reef.consume(second, ".consumed")  # the marker from before the two kinds
+    reef.consume(second, ".consumed")
     wait(lambda: set(reef.jobs().values()) == {"finished"}, 60, "the resumed job did not finish")
     time.sleep(5)
     assert len(reef.spooled()) == 2
@@ -269,6 +275,7 @@ def test_runs_imported_with_reef_client_train_as_decisions_from_log(reef: Reef, 
         patch.setenv("REEF_TOKEN", TOKEN)
         url = f"http://127.0.0.1:{reef.port}"
         argv = [*map(str, runs), "--out", str(tmp_path / "records.jsonl"), "--release", "r1", "--harness", "h1"]
+        argv += ["--split", "demonstration"]
         assert import_runs([*argv, "--url", url, "--scenario", SCENARIO]) == 0
 
     provider = ReefDataProvider(reef.spool, wait_s=60, poll_s=0.5)
