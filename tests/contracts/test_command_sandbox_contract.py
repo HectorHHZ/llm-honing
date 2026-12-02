@@ -15,6 +15,7 @@ import json
 import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -70,10 +71,31 @@ async def _docker_environment(tmp_path: Path) -> tuple[CommandSandbox, Mapping[s
     return sandbox, environment
 
 
+async def _landlock_environment(tmp_path: Path) -> tuple[CommandSandbox, Mapping[str, str]]:
+    # confine.py needs Linux, so the command is not run: run_command gets the environment it would have.
+    from honing.backends.landlock import grading
+    from honing.harness.graders import CommandResult
+
+    environments: list[Mapping[str, str]] = []
+
+    async def record(argv: Sequence[str], *, env: Mapping[str, str], **_: object) -> CommandResult:
+        environments.append(env)
+        return CommandResult(exit_code=0, stdout="", stderr="")
+
+    for directory in ("workspace", "private", "tmp"):
+        (tmp_path / directory).mkdir()
+    sandbox = grading.LandlockWorkspace(tmp_path, grading.LandlockGrading())
+    with patch.object(grading, "run_command", record):
+        await sandbox.exec(_SHOW_ENVIRONMENT, env={}, timeout_seconds=30, max_output_bytes=1 << 20)
+    [environment] = environments
+    return sandbox, environment
+
+
 # Each implementation, and how to see the environment its command gets. A new CommandSandbox goes here.
 ENVIRONMENTS: dict[str, Callable[[Path], Awaitable[tuple[CommandSandbox, Mapping[str, str]]]]] = {
     "honing.harness.graders:LocalWorkspace": _local_environment,
     "honing.backends.docker.grading:DockerWorkspace": _docker_environment,
+    "honing.backends.landlock.grading:LandlockWorkspace": _landlock_environment,
 }
 
 
