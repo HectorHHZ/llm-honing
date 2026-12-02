@@ -365,7 +365,11 @@ harness that wins the gate is exactly the harness trained under. Slime's adapter
 import torch, so `SlimeEpisodeRunner` (`honing/backends/slime/agent_runner.py`) runs each Claude
 Code episode as a worker in Slime's environment, and only files cross: the task, the placed
 harness files and the policy's SGLang URL go in; `result.json`, the transcript and the workspace
-come back.
+come back. The agent runs with its permission checks off, so the sandbox is what isolates it: its
+network reaches only the model adapter, through an egress proxy on an internal Docker network
+(`honing/backends/docker/egress.py`), and its root filesystem is read-only, with size-capped tmpfs
+mounts for what it writes. The Claude Code CLI is therefore part of the image
+(`integrations/claude-code/Dockerfile`), not installed per episode.
 
 ```python
 class EvolveMethod(Protocol):
