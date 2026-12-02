@@ -13,6 +13,7 @@ from honing.backends.griddly.harness import load_harness, parse_harness
 from honing.backends.griddly.match import (
     FORMAT,
     POLICIES,
+    decision_action,
     history_entry,
     is_forced,
     pick,
@@ -110,6 +111,11 @@ def audit_run(run: Path) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str
         frame, previous = row["frame"], rows[index - 1]["frame"]
         check_frame(frame, index)
         check_step(row, previous, decision)
+        # A run recorded before rows held an action has none to check.
+        if "action" in decision and decision["action"] != decision_action(
+            policy, sample, is_forced(previous), row["action"], frame
+        ):
+            raise ValueError(f"the recorded action at step {index} differs from what was applied or acknowledged")
         request = request_for(previous, policy, scenario, harness, history)
         if decision["request"] != request:
             raise ValueError("recorded request differs from public state, legal actions or harness")

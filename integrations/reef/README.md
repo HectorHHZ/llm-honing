@@ -52,12 +52,14 @@ REEF_TOKEN=reef-local HONING_REEF_SPOOL=.reef/honing-spool \
 3. `DecisionJobData` puts the samples into job data unchanged.
 4. The spool backend writes `<spool-dir>/<job id>.json` durably and keeps the
    job running. Honing's `ReefDataProvider` (`honing/backends/reef/provider.py`)
-   reads it at a train move and writes `<job id>.consumed`. The job then finishes with no checkpoint, so
+   reads it at a train move and marks it `<job id>.consumed`, or, when it finds nothing to train on
+   for one contract kind, `<job id>.skipped-sft` or `<job id>.skipped-rl` with the reason. Any
+   marker finishes the job with no checkpoint, so
    Reef ends it and publishes nothing. `<job id>.cancelled` marks a job Reef
    cancelled, which Honing skips.
 
 Reef runs one job at a time, so the next job's data is spooled once Honing
-consumed the last. Reef consumed a job's records when it submitted the job,
+consumed or skipped the last. Reef consumed a job's records when it submitted the job,
 so they never train again, even after a restart. `tests/test_reef_recipe.py`
 checks all of this against a real Reef, a restart included.
 
@@ -104,6 +106,6 @@ A pull request that pins a later Reef updates these links.
 | `processor.py`, `DecisionJobData` | [`OpenClawRLJobData.make_job_data`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/recipes/openclawrl/processor.py#L140) | No record file and no source rewrite |
 | `recipe.py`, `HoningDecisionRecipe` | [`OpenClawRLRecipe`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/recipes/openclawrl/recipe.py), [`Recipe.report_type`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/recipe/base.py#L118) | Its jobs go to the spool backend, and it names Honing's report type |
 | `report.py`, `HoningEpisodeReport` | [`ScoredRolloutReport`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/core/reports/scored_rollout.py#L11), [`ReportBase`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/core/reports/base.py#L61) | Requires `metadata.task` |
-| `backend.py`, `SpoolComponent`, `SpoolFacts`, `Deployment` | [`TrainingComponent`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/train/component.py#L506), [`tests/support/training_deployment.py`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/tests/support/training_deployment.py) | A job finishes when Honing marks it consumed, and saves no checkpoint |
+| `backend.py`, `SpoolComponent`, `SpoolFacts`, `Deployment` | [`TrainingComponent`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/train/component.py#L506), [`tests/support/training_deployment.py`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/tests/support/training_deployment.py) | A job finishes when Honing marks it consumed or skipped, and saves no checkpoint |
 | `tests/fakes/reef_recipe.py`, `CenteredEpisodeSamples` | [`PipelineSettings`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/train/pipeline.py#L88) | Test only: Honing's stage with the score minus 0.5 as the reward, named in the deployment's `pipeline` section |
 | `tests/fakes/reef_recipe.py`, `EpisodeReportRecipe` | [`Recipe.report_type`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/recipe/base.py#L118) | Test only: records, trains nothing |
