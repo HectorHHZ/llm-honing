@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -15,7 +16,8 @@ from typing import Any
 
 import pytest
 
-from integrations.overcooked.decisions import make_request, validate_reply
+from integrations.overcooked import model_pair
+from integrations.overcooked.decisions import DecisionClient, make_request, validate_reply
 from integrations.overcooked.engine import ACTIONS, LAYOUTS, Engine, Scenario
 from integrations.overcooked.harness import parse_harness, seed_harness
 from integrations.overcooked.match import run_match
@@ -81,6 +83,89 @@ def decision_server() -> Any:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("second_port", [8803, 8804])
+def test_model_pair_routes_isolated_requests_by_seat(second_port: int, monkeypatch: Any) -> None:
+    clients = (DecisionClient("http://localhost:8803"), DecisionClient(f"http://localhost:{second_port}"))
+    history = [{"actions": ["WEST", "STAY"], "reward": i} for i in range(5)]
+    frame = {
+        "status": "running",
+        "rules": {},
+        "map": {},
+        "state": {},
+        "score": 0,
+        "deliveries": 0,
+        "step": 5,
+        "max_steps": 8,
+        "frame_hash": "abc",
+    }
+    calls = []
+
+    def decide(client: DecisionClient, request: dict[str, Any]) -> dict[str, Any]:
+        chef = len(calls)
+        calls.append(client)
+        assert request == make_request(frame, chef, history=history[-4:])
+        return {"answers": {"action": {"choice": ("NORTH", "INTERACT")[chef]}}}
+
+    monkeypatch.setattr(DecisionClient, "decide", decide)
+    assert model_pair.choose_actions(clients, frame, history) == ["NORTH", "INTERACT"]
+    assert calls == list(clients)
+    assert len(history) == 5
+
+
+@pytest.mark.functional
+def test_model_pair_cli_replays_both_actions(tmp_path: Path, monkeypatch: Any, decision_server: Any) -> None:
+    url, requests, _ = decision_server
+    out = tmp_path / "paired"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "model_pair",
+            "--decision-server",
+            url,
+            "--partner-decision-server",
+            url,
+            "--max-steps",
+            "2",
+            "--out",
+            str(out),
+            "--verify",
+        ],
+    )
+    model_pair.main()
+    assert [r["id"].split("-")[1:3] for r in requests] == [["p0", "t0"], ["p1", "t0"], ["p0", "t1"], ["p1", "t1"]]
+    audit = replay(out)
+    assert audit["verified"] and audit["result"]["steps"] == 2
+
+
+@pytest.mark.functional
+def test_model_pair_gui_waits_for_both_valid_replies(tmp_path: Path, monkeypatch: Any, decision_server: Any) -> None:
+    url, requests, invalid = decision_server
+    runs = iter([tmp_path / "first", tmp_path / "second"])
+    monkeypatch.setattr("integrations.overcooked.ui.new_run", lambda _prefix: next(runs))
+    app = Application(Scenario(max_steps=2, controlled_player=1), url, partner_decision_server=url)
+    try:
+        payload = {"policy": "model", "frame_hash": app.frame["frame_hash"]}
+
+        def invalidate_second(reply: dict[str, Any]) -> None:
+            if reply["id"].startswith("overcooked-p1-"):
+                reply["trimmed"] = ["required-state"]
+
+        invalid[0] = invalidate_second
+        with pytest.raises(ValueError, match="context"):
+            app.advance(payload)
+        assert app.frame["step"] == 0 and app.history == [] and not app.busy
+        invalid[0] = False
+        assert app.advance(payload)["frame"]["step"] == 1
+        app.reset({})
+        assert app.history == []
+        assert len(requests) == 4 and requests[0:2] == requests[2:4]
+        assert replay(tmp_path / "first")["verified"]
+    finally:
+        app.close()
 
 
 def test_observation_is_detached_and_reads_do_not_step() -> None:
