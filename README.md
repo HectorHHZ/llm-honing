@@ -27,6 +27,10 @@ explain what the model, harness and engine each supply. Each game link above
 opens its research scope. The [public Tank War site](integrations/tank-war-challenge/README.md#research-scope)
 is a separate configuration of Tank War.
 
+[Gameplay demos](docs/demos/README.md) has 18 recorded runs from Hollow Knight
+(ForestDango), the Hollow Knight imitation, hallowdale, VVVVVV and four more
+games, each with who chose the inputs and what the harness did.
+
 ### Strategy
 
 #### Red Alert 2
