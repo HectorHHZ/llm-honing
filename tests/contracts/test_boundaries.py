@@ -17,7 +17,7 @@
   library, ``honing.core`` and itself, so System 2 can probe without a backend.
 - Only ``honing/harness/models.py`` imports litellm, an optional extra whose
   pin is reviewed on its own.
-- ``honing/backends/slime/sandbox.py`` imports only the standard library, so it
+- ``honing/backends/docker/sandbox.py`` imports only the standard library, so it
   also runs inside Slime's image, where Honing's own dependencies may be absent.
 - Only ``honing/e2e/tracking.py`` imports wandb, another optional extra, and
   only when a run asks to be logged.
@@ -181,7 +181,7 @@ def test_only_the_chat_client_imports_litellm(repo_root: Path) -> None:
 
 @pytest.mark.unit
 def test_the_slime_sandbox_imports_only_the_standard_library(repo_root: Path) -> None:
-    path = repo_root / "honing" / "backends" / "slime" / "sandbox.py"
+    path = repo_root / "honing" / "backends" / "docker" / "sandbox.py"
     assert imported_top_levels(path) - set(sys.stdlib_module_names) == set()
 
 

@@ -10,6 +10,7 @@ local Docker container; it satisfies slime's protocol without importing slime.
 in a worker in Slime's environment (:mod:`~honing.backends.slime.agent_worker`).
 """
 
+from honing.backends.docker.sandbox import ContainerLimits, LocalContainerSandbox, SandboxError, SandboxTimeoutError
 from honing.backends.slime.agent_runner import (
     AgentEpisodeSettings,
     AgentWorkerError,
@@ -29,7 +30,6 @@ from honing.backends.slime.arguments import (
     train_args,
 )
 from honing.backends.slime.rollout_data import RolloutLayout, policy_sample, read_samples, slime_samples, write_samples
-from honing.backends.slime.sandbox import ContainerLimits, LocalContainerSandbox, SandboxError, SandboxTimeoutError
 from honing.backends.slime.trainer import (
     SUPPORT,
     HFModelSource,

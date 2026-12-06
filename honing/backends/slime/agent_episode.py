@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from honing.backends.slime.sandbox import EXEC_GRACE_SECONDS, FILE_SECONDS, ContainerLimits
+from honing.backends.docker.sandbox import EXEC_GRACE_SECONDS, FILE_SECONDS, ContainerLimits
 
 SCHEMA_VERSION = 1
 EPISODE_FILE = "episode.json"

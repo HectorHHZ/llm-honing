@@ -86,7 +86,7 @@ class Refuse(importlib.abc.MetaPathFinder):
         return None
 
 sys.meta_path.insert(0, Refuse())
-spec = importlib.util.spec_from_file_location("sandbox", {str(repo_root / "honing/backends/slime/sandbox.py")!r})
+spec = importlib.util.spec_from_file_location("sandbox", {str(repo_root / "honing/backends/docker/sandbox.py")!r})
 module = sys.modules["sandbox"] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 print(module.LocalContainerSandbox("image").create_argv()[1])

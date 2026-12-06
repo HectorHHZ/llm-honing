@@ -1,4 +1,4 @@
-# The sandbox image (honing/backends/slime/sandbox.Dockerfile) plus python3, which the fake Claude Code CLI
+# The sandbox image (honing/backends/docker/sandbox.Dockerfile) plus python3, which the fake Claude Code CLI
 # next to this file runs on, and which the example tasks' code needs. BASE is that image's tag.
 ARG BASE
 FROM ${BASE}
