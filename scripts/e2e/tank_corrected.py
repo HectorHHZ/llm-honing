@@ -34,7 +34,7 @@ import json
 import random
 import sys
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from statistics import fmean
@@ -137,21 +137,30 @@ def _traces(runs: Sequence[Path], checksum: str, questions: Sequence[str]) -> li
     return [t for t in traces if any(key in questions for key, _ in t.decision.questions)]
 
 
-def _shift(result: ProbeResult, *, changed_only: bool) -> dict[str, Any]:
-    """The mean shift toward the target, and its bootstrap interval with whole rounds resampled."""
+def scenario_seeds(runs: Sequence[Path]) -> dict[str, int]:
+    """Each round's scenario seed, by its episode id (the run directory's name), from its ``manifest.json``."""
+    return {run.name: int(json.loads((run / "manifest.json").read_text(encoding="utf-8"))["seed"]) for run in runs}
+
+
+def shift(result: ProbeResult, seeds: Mapping[str, int], *, changed_only: bool) -> dict[str, Any]:
+    """The mean shift toward the target, and its bootstrap interval with whole scenario seeds resampled.
+
+    Both seats of a seed play the same scenario, so they are one resampling unit, not two (#271 review).
+    """
     rows = [row for row in result.rows if row.changed or not changed_only]
-    by_round: dict[str, list[float]] = defaultdict(list)
+    by_seed: dict[int, list[float]] = defaultdict(list)
     for row in rows:
-        by_round[row.episode_id].append(row.shift)
-    rounds = list(by_round.values())
-    assert rounds, f"{result.variant}: no probed row to measure"
+        by_seed[seeds[row.episode_id]].append(row.shift)
+    blocks = list(by_seed.values())
+    assert blocks, f"{result.variant}: no probed row to measure"
     rng = random.Random(170)
-    means = sorted(fmean(s for pick in rng.choices(rounds, k=len(rounds)) for s in pick) for _ in range(RESAMPLES))
+    means = sorted(fmean(s for pick in rng.choices(blocks, k=len(blocks)) for s in pick) for _ in range(RESAMPLES))
     tail = int(RESAMPLES * (1 - CONFIDENCE) / 2)
     return {
         **result.summary(),
         "rows_measured": len(rows),
-        "rounds": len(rounds),
+        "rounds": len({row.episode_id for row in rows}),
+        "seeds": len(blocks),
         "mean_before": fmean(row.before for row in rows),
         "mean_after": fmean(row.after for row in rows),
         "agree_before": sum(row.top_before == row.target for row in rows),
@@ -230,8 +239,9 @@ def fix_weights(context: Any, library: Library, fault_id: str, *, steps: int, se
     leaked = len(every) - len(traces)
     target = teacher_target({run.name: run for run in held_out})
     probed = {
-        name: _shift(
+        name: shift(
             probe(traces, WeightsVariant(name, client, str(client.checksum)), server=server, target=target),
+            scenario_seeds(held_out),
             changed_only=False,
         )
         for name, client in (("fix", fixed), ("placebo", sham))
@@ -279,13 +289,14 @@ def restore_field(context: Any, library: Library, *, seeds: int) -> dict[str, An
     tool = TankRawStates(context.integration_dir)
     same = TankRenderer(tool, fault.harness, by_name).render(traces)
     exact = sum(request == decide_request(trace) for request, trace in zip(same, traces, strict=True))
-    restored = _shift(
+    restored = shift(
         probe(
             traces,
             SettingsVariant("clean harness", TankRenderer(tool, clean.harness, by_name)),
             server=server,
             target=teacher_target(by_name),
         ),
+        scenario_seeds(runs),
         changed_only=True,
     )
     checks = {"round_trip": exact == len(traces), "restore": restored["interval"][0] > 0}
