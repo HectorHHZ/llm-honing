@@ -3,11 +3,73 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from typing import Any
 
+from honing.backends.rea_issac.catalog import DIRECTIONS
+from honing.backends.rea_issac_agent.ascii_observation_v2 import first_tick_displacement
 from honing.backends.rea_issac_agent.geometry import move_changes_position
+from integrations.rea_issac.engine import overlaps
 
 MODEL_DOOR_CHOICE = "model-door-choice-v1"
+
+
+def _collect_loot(observation: dict[str, Any]) -> dict[str, Any] | None:
+    """Move toward an available pickup only after the room is clear."""
+    player = observation["player"]
+    pickups = [
+        item
+        for item in observation["room"].get("pickups", [])
+        if (item["kind"] != "heart" or player["health"] < player["max_health"])
+        and item.get("price", 0) == 0
+    ]
+    if not pickups:
+        return None
+    radius = player["radius"]
+    width, height = observation["width"], observation["height"]
+    cols = range(math.ceil((32 + radius - 5) / 10), math.floor((width - 32 - radius - 5) / 10) + 1)
+    rows = range(math.ceil((40 + radius - 5) / 10), math.floor((height - 40 - radius - 5) / 10) + 1)
+
+    def walkable(col: int, row: int) -> bool:
+        x, y = 5 + 10 * col, 5 + 10 * row
+        return col in cols and row in rows and not any(
+            overlaps(x, y, radius, rock) for rock in observation["room"]["rocks"]
+        )
+
+    for target in sorted(pickups, key=lambda item: math.hypot(item["x"] - player["x"], item["y"] - player["y"])):
+        goals = [
+            (col, row)
+            for col in cols
+            for row in rows
+            if walkable(col, row) and math.hypot(target["x"] - (5 + 10 * col), target["y"] - (5 + 10 * row)) <= 18
+        ]
+        if goals:
+            break
+    else:
+        return None
+    distances = dict.fromkeys(goals, 0)
+    queue = deque(goals)
+    while queue:
+        col, row = queue.popleft()
+        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+            neighbor = col + dx, row + dy
+            if neighbor not in distances and walkable(*neighbor):
+                distances[neighbor] = distances[col, row] + 1
+                queue.append(neighbor)
+
+    def remaining_distance(vector: tuple[int, int]) -> tuple[float, float]:
+        projected = {**observation, "player": player.copy()}
+        for _ in range(3):
+            dx, dy = first_tick_displacement(projected, vector)
+            projected["player"]["x"] += dx
+            projected["player"]["y"] += dy
+        x, y = projected["player"]["x"], projected["player"]["y"]
+        col, row = round((x - 5) / 10), round((y - 5) / 10)
+        distance = distances.get((col, row), math.inf)
+        return distance, math.hypot(target["x"] - x, target["y"] - y)
+
+    move_x, move_y = min((vector for vector in DIRECTIONS.values() if vector != (0, 0)), key=remaining_distance)
+    return {"move_x": move_x, "move_y": move_y, "shoot_x": 0, "shoot_y": 0, "bomb": False}
 
 
 def _door_entry_nudge(observation: dict[str, Any], action: dict[str, Any]) -> dict[str, Any] | None:
@@ -116,4 +178,7 @@ class AgentController:
     def apply(self, observation: dict[str, Any], selected: dict[str, Any]) -> tuple[dict[str, Any], str]:
         if observation["room"]["enemies"] or not observation["room"]["cleared"]:
             return selected.copy(), "model_direct_combat"
+        loot = _collect_loot(observation)
+        if loot is not None:
+            return loot, "post_clear_pickup"
         return _follow_model_door(observation, selected)
