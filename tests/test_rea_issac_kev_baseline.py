@@ -1,0 +1,222 @@
+"""The clean agent extends the frozen game without taking combat decisions from Kev."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from honing.backends.rea_issac.catalog import OPTIONS
+from honing.backends.rea_issac.harness import parse_harness, seed_harness
+from honing.backends.rea_issac.model import make_request
+from honing.backends.rea_issac.scenarios import ReaIssacScenario
+from honing.backends.rea_issac_agent import checkpoint as checkpoint_module
+from honing.backends.rea_issac_agent import model_preflight as preflight_module
+from honing.backends.rea_issac_agent.ascii_observation_v6 import render_ascii_v6_request
+from honing.backends.rea_issac_agent.controller import MODEL_DOOR_CHOICE, AgentController
+from honing.backends.rea_issac_agent.match import _model_request, audit_agent_run, run_agent_match
+from honing.backends.rea_issac_agent.model_preflight import ENGINE_SHA256, HARNESS, ROOT
+from integrations.rea_issac.engine import Engine
+from integrations.rea_issac.policy import Baseline
+
+
+@pytest.mark.unit
+def test_baseline_keeps_frozen_engine_and_uses_own_harness() -> None:
+    assert hashlib.sha256((ROOT / "integrations/rea_issac/engine.py").read_bytes()).hexdigest() == ENGINE_SHA256
+    assert HARNESS != ROOT / "integrations/rea_issac"
+    assert parse_harness(seed_harness(HARNESS)).history_steps == 0
+
+
+@pytest.mark.unit
+def test_model_controls_all_combat_inputs() -> None:
+    observation = Engine(1002).observe()
+    observation["room"]["enemies"] = [{"id": "visible-enemy"}]
+    observation["room"]["cleared"] = False
+    selected = {"move_x": 1, "move_y": -1, "shoot_x": -1, "shoot_y": 0, "bomb": True}
+    executed, reason = AgentController().apply(observation, selected)
+    assert executed == selected and executed is not selected
+    assert reason == "model_direct_combat"
+
+
+@pytest.mark.unit
+def test_ascii_input_adds_maps_without_removing_combat_choices() -> None:
+    scenario = ReaIssacScenario(1002, 1800, 3)
+    observation = Engine(scenario.seed, scenario.max_ticks).observe()
+    observation["room"]["cleared"] = False
+    harness = parse_harness(seed_harness(HARNESS))
+    request = make_request(observation, scenario, harness, [])
+    offered = _model_request(request, MODEL_DOOR_CHOICE, observation)
+    rendered = render_ascii_v6_request(offered, observation, None)
+    assert rendered["questions"] == request["questions"]
+    assert "Floor map" in rendered["parts"]["essential"][0]
+    assert "Whole room" in rendered["parts"]["essential"][0]
+    assert "Nearby room" in rendered["parts"]["essential"][0]
+
+
+@pytest.mark.unit
+def test_selected_door_navigation_never_chooses_another_door() -> None:
+    selected = {"move_x": 1, "move_y": 0, "shoot_x": 0, "shoot_y": -1, "bomb": False}
+    observation = {
+        "room": {"cleared": True, "enemies": [], "rocks": []},
+        "doors": [{"direction": "east", "open": True, "x": 602, "y": 208}],
+        "player": {"x": 593.8, "y": 208, "speed": 138, "radius": 10},
+        "width": 640,
+        "height": 416,
+        "fps": 30,
+    }
+    action, reason = AgentController().apply(observation, selected)
+    assert (action["move_x"], action["move_y"]) == (1, -1)
+    assert (action["shoot_x"], action["shoot_y"], action["bomb"]) == (0, -1, False)
+    assert reason == "model_selected_door_skill"
+    observation["doors"] = []
+    assert AgentController().apply(observation, selected) == (selected, "model_direct_no_door_target")
+
+
+@pytest.mark.integration
+def test_ascii_renderer_handles_real_combat_and_projectiles() -> None:
+    scenario = ReaIssacScenario(1002, 900, 3)
+    engine = Engine(scenario.seed, scenario.max_ticks)
+    harness = parse_harness(seed_harness(HARNESS))
+    rule = Baseline()
+    previous: dict[str, Any] | None = None
+    observed = {"combat": False, "bullets": False, "multiple_rooms": False}
+    rooms: set[str] = set()
+    for _ in range(300):
+        observation = engine.observe()
+        rooms.add(observation["room"]["id"])
+        observed["combat"] |= bool(observation["room"]["enemies"])
+        observed["bullets"] |= bool(observation["bullets"])
+        observed["multiple_rooms"] |= len(rooms) > 1
+        request = make_request(observation, scenario, harness, [])
+        rendered = render_ascii_v6_request(request, observation, previous)
+        assert rendered["questions"] == request["questions"]
+        if observation["room"]["enemies"]:
+            assert "movement previews" in rendered["parts"]["essential"][0]
+        action = rule.act(observation)
+        previous = {
+            "room": observation["room"]["id"],
+            "tick": observation["tick"],
+            "x": observation["player"]["x"],
+            "y": observation["player"]["y"],
+            "action": action,
+            "observation": observation,
+        }
+        engine.step(action, 3)
+        if engine.status != "running":
+            break
+    assert all(observed.values())
+
+
+@pytest.mark.unit
+def test_checkpoint_manifest_is_portable_and_rejects_changed_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkpoint_dir = tmp_path / "downloaded" / "checkpoint"
+    checkpoint_dir.mkdir(parents=True)
+    names = checkpoint_module.FILES
+    files = {}
+    for name in names:
+        contents = name.encode()
+        (checkpoint_dir / name).write_bytes(contents)
+        files[name] = hashlib.sha256(contents).hexdigest()
+    monkeypatch.setattr(checkpoint_module, "FILES", files)
+    monkeypatch.setattr(checkpoint_module, "REVISION", checkpoint_module.weights_checksum(checkpoint_dir))
+    manifest_path = tmp_path / "checkpoint.local.json"
+    checkpoint_module.write_manifest(checkpoint_dir, manifest_path)
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["path"] == str(checkpoint_dir.resolve())
+    assert manifest["weightsSha256"] == checkpoint_module.weights_checksum(checkpoint_dir)
+    (checkpoint_dir / "head.pt").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="wrong SHA-256"):
+        checkpoint_module.verify_checkpoint(checkpoint_dir)
+
+
+@pytest.mark.unit
+def test_preflight_checks_revision_and_records_seeds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from honing.backends.rea_issac.model import DecisionClient
+
+    monkeypatch.setattr(
+        DecisionClient,
+        "health",
+        lambda self: {
+            "metadata": {"revision": checkpoint_module.REVISION, "weightsSha256": checkpoint_module.REVISION}
+        },
+    )
+    seen = []
+
+    def fake_run(scenario: ReaIssacScenario, out: Path, _spec: Any, **_kwargs: Any) -> dict[str, Any]:
+        seen.append((scenario.seed, scenario.max_ticks, scenario.decision_frames, out.name))
+        return {"success": False}
+
+    monkeypatch.setattr(preflight_module, "run_agent_match", fake_run)
+    monkeypatch.setattr(preflight_module, "audit_agent_run", lambda _out: {"verified": True})
+    summary = preflight_module.run_preflight("http://127.0.0.1:8000", tmp_path / "runs", seeds=(67, 68))
+    assert summary["status"] == "complete"
+    assert seen == [(67, 1800, 3, "s67-model"), (68, 1800, 3, "s68-model")]
+    with pytest.raises(ValueError, match="distinct"):
+        preflight_module.run_preflight("http://127.0.0.1:8000", tmp_path / "bad", seeds=(67, 67))
+
+
+@pytest.mark.integration
+def test_proxy_records_and_audits_a_complete_game(tmp_path: Path) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_json({"ready": True, "metadata": {"revision": "test", "weightsSha256": "test"}})
+
+        def do_POST(self) -> None:
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            move = next(iter(request["questions"]["move"]["criteria"]))
+            choices = {"move": move, "shoot": "N", "bomb": "NO"}
+            self.send_json(
+                {
+                    "id": request["id"],
+                    "stateText": request["parts"]["essential"][0],
+                    "trimmed": [],
+                    "tokenAudit": {},
+                    "answers": {
+                        name: {
+                            "choice": choices[name],
+                            "probabilities": {
+                                option: float(option == choices[name])
+                                for option in request["questions"][name]["criteria"]
+                            },
+                        }
+                        for name in OPTIONS
+                    },
+                }
+            )
+
+        def send_json(self, value: dict[str, Any]) -> None:
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        run_dir = tmp_path / "game"
+        result = run_agent_match(
+            ReaIssacScenario(9002, 12, 3),
+            run_dir,
+            seed_harness(HARNESS),
+            decision_server=f"http://127.0.0.1:{server.server_port}",
+            policy_checksum="test",
+        )
+        assert result["tick"] == 12
+        assert audit_agent_run(run_dir)["verified"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
