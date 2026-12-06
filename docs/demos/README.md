@@ -2,8 +2,11 @@
 
 This page collects 18 recorded runs from eight games, chosen from about 240 videos made between 2026-11-01 and
 2026-11-30. Each entry says what happens on screen, who chose the inputs and how the harness turned those choices into
-play. The videos are in [honinglab/gameplay-demos][hf] on Hugging Face at their recorded resolution. Click a picture to
-play the cut. Most entries also link the uncut run, so you can see what the cut left out.
+play. The source videos are in [honinglab/gameplay-demos][hf] on Hugging Face at their recorded resolution.
+The eight selections in the [project README](../../README.md#game-scenarios) also have public copies in
+[honinglab/readme-demos](https://huggingface.co/datasets/honinglab/readme-demos). Entries 2, 11, 13, 14, 15, 16, 17 and
+18 play from those public copies. Other videos and the uncut runs require access to the private source collection.
+Click a picture to play the cut. Most entries also link the uncut run, so you can see what the cut left out.
 
 | # | Game | Run | Inputs chosen by | Harness | Shown |
 | --- | --- | --- | --- | --- | --- |
@@ -356,8 +359,10 @@ up all 3 times, and the player flies from the bottom of the screen to the top wi
 
 ## Files
 
-All 32 videos (the 18 shown first and 14 second files) are in [honinglab/gameplay-demos][hf] as recorded: H.264, 423 MB
-in total. To download them all:
+All 32 source videos (the 18 shown first and 14 second files) are in [honinglab/gameplay-demos][hf] as recorded:
+H.264, 423 MB in total. This collection is private. The eight public README selections are unchanged copies in
+[honinglab/readme-demos](https://huggingface.co/datasets/honinglab/readme-demos).
+To download the complete archive, first sign in to Hugging Face with an account that has access:
 
 ```python
 from huggingface_hub import snapshot_download
@@ -375,7 +380,7 @@ state its license.
 [hf]: https://huggingface.co/datasets/honinglab/gameplay-demos
 [c01]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/01-hollow-knight-tour.mp4
 [u01]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/01-hollow-knight-tour-uncut.mp4
-[c02]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/02-hollow-knight-false-knight-laya.mp4
+[c02]: https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/02-hollow-knight-false-knight-laya.mp4
 [u02]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/02-hollow-knight-false-knight-laya-uncut.mp4
 [c03]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/03-hollow-knight-false-knight-first-option.mp4
 [u03]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/03-hollow-knight-false-knight-first-option-uncut.mp4
@@ -392,16 +397,16 @@ state its license.
 [c09]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/09-hollow-knight-laya-kills-buzzer.mp4
 [u09]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/09-hollow-knight-laya-kills-buzzer-uncut.mp4
 [c10]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/10-hk-imitation-no-harness.mp4
-[c11]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/11-hk-imitation-two-levels.mp4
+[c11]: https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/11-hk-imitation-two-levels.mp4
 [u11]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/11-hk-imitation-two-levels-uncut.mp4
 [c12]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/12-hallowdale-duncan-scripted.mp4
 [u12]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/12-hallowdale-duncan-scripted-uncut.mp4
-[c13]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/13-hallowdale-behaviour-menu.mp4
+[c13]: https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/13-hallowdale-behaviour-menu.mp4
 [u13]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/13-hallowdale-behaviour-menu-uncut.mp4
-[c14]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/14-vvvvvv-exp0-clean-attempt.mp4
+[c14]: https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/14-vvvvvv-exp0-clean-attempt.mp4
 [u14]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/14-vvvvvv-exp0-clean-attempt-uncut.mp4
-[c15]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/15-soul-knight.mp4
+[c15]: https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/15-soul-knight.mp4
 [u15]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/15-soul-knight-no-captions.mp4
-[c16]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/16-celeste-classic.mp4
-[c17]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/17-hurrican.mp4
-[c18]: https://huggingface.co/datasets/honinglab/gameplay-demos/resolve/main/videos/18-taisei.mp4
+[c16]: https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/16-celeste-classic.mp4
+[c17]: https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/17-hurrican.mp4
+[c18]: https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/18-taisei.mp4
