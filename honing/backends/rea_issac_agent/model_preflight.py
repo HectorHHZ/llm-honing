@@ -21,7 +21,12 @@ ENGINE_SHA256 = "36b71568a5016503ed619d85df365f66ce810966d04cb111afd24ce70082e65
 
 
 def run_preflight(
-    server_url: str, output: Path, *, seeds: tuple[int, ...], observation_profile: str = BASE
+    server_url: str,
+    output: Path,
+    *,
+    seeds: tuple[int, ...],
+    observation_profile: str = BASE,
+    expected_revision: str = REVISION,
 ) -> dict[str, Any]:
     if not seeds or len(set(seeds)) != len(seeds):
         raise ValueError("seeds must be nonempty and distinct")
@@ -34,13 +39,13 @@ def run_preflight(
         raise ValueError("frozen engine source changed")
     scenarios = [ReaIssacScenario(seed, 1800, 3) for seed in seeds]
     metadata = DecisionClient(server_url).health()["metadata"]
-    if metadata.get("revision") != REVISION or metadata.get("weightsSha256") != REVISION:
-        raise ValueError("decision service is not serving the selected Kev baseline")
+    if metadata.get("revision") != expected_revision or metadata.get("weightsSha256") != expected_revision:
+        raise ValueError("decision service is not serving the expected Kev checkpoint")
     spec = seed_harness(HARNESS)
     output.mkdir(parents=True)
     summary: dict[str, Any] = {
         "status": "running",
-        "checkpoint_sha256": REVISION,
+        "checkpoint_sha256": expected_revision,
         "engine_sha256": ENGINE_SHA256,
         "seeds": list(seeds),
         "decision_frames": 3,
@@ -61,7 +66,7 @@ def run_preflight(
                 run_dir,
                 spec,
                 decision_server=server_url,
-                policy_checksum=REVISION,
+                policy_checksum=expected_revision,
                 observation_profile=observation_profile,
             )
             audit = audit_agent_run(run_dir)
@@ -82,9 +87,14 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seeds", type=int, nargs="+", required=True)
     parser.add_argument("--observation-profile", choices=PROFILES, default=BASE)
+    parser.add_argument("--expected-revision", default=REVISION)
     args = parser.parse_args()
     run_preflight(
-        args.decision_server, args.out, seeds=tuple(args.seeds), observation_profile=args.observation_profile
+        args.decision_server,
+        args.out,
+        seeds=tuple(args.seeds),
+        observation_profile=args.observation_profile,
+        expected_revision=args.expected_revision,
     )
 
 

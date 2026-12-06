@@ -1,4 +1,4 @@
-"""Two independent, model-visible map ablations for the clean agent."""
+"""Model-visible ASCII map variants for the clean agent."""
 
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ BASE = "ascii-v6"
 FULL_DETAIL = "ascii-v6-full-detail"
 BOSS_FOOTPRINT = "ascii-v6-boss-footprint"
 COMBINED = "ascii-v6-full-detail-boss-footprint"
-PROFILES = (BASE, FULL_DETAIL, BOSS_FOOTPRINT, COMBINED)
+TWO_MAP = "ascii-v6-two-map"
+PROFILES = (BASE, FULL_DETAIL, BOSS_FOOTPRINT, COMBINED, TWO_MAP)
 
 
 def _full_detail_map(observation: dict[str, Any]) -> list[str]:
@@ -91,10 +92,14 @@ def render_ablation_request(
     if profile == BASE:
         return request
     lines = request["parts"]["essential"][0].splitlines()
-    if profile in (FULL_DETAIL, COMBINED):
+    if profile in (FULL_DETAIL, COMBINED, TWO_MAP):
         start = next(i for i, line in enumerate(lines) if line.startswith("Nearby room view"))
         end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("Player: "))
         lines[start:end] = _full_detail_map(observation)
+    if profile == TWO_MAP:
+        start = next(i for i, line in enumerate(lines) if line.startswith("Whole room view"))
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("Room detail view"))
+        del lines[start:end]
     if profile in (BOSS_FOOTPRINT, COMBINED):
         for label in ("Whole room view", "Room detail view" if profile == COMBINED else "Nearby room view"):
             start = next(i for i, line in enumerate(lines) if line.startswith(label))

@@ -21,6 +21,7 @@ from honing.backends.rea_issac_agent.ascii_observation_ablation import (
     BOSS_FOOTPRINT,
     COMBINED,
     FULL_DETAIL,
+    TWO_MAP,
     render_ablation_request,
 )
 from honing.backends.rea_issac_agent.ascii_observation_v6 import render_ascii_v6_request
@@ -99,6 +100,23 @@ def test_full_detail_and_boss_footprint_are_independent_input_changes() -> None:
 
 
 @pytest.mark.unit
+def test_two_map_input_keeps_floor_and_full_room_detail() -> None:
+    scenario = ReaIssacScenario(74, 1800, 3)
+    observation = Engine(scenario.seed, scenario.max_ticks).observe()
+    observation["room"]["enemies"] = [
+        {"id": "enemy", "kind": "chaser", "x": 400, "y": 200, "radius": 13, "health": 8}
+    ]
+    request = make_request(observation, scenario, parse_harness(seed_harness(HARNESS)), [])
+    rendered = render_ablation_request(request, observation, None, TWO_MAP)
+    essential = rendered["parts"]["essential"][0]
+    assert essential.count("Floor map") == 1
+    assert essential.count("Room detail view") == 1
+    assert "Whole room view" not in essential and "Nearby room view" not in essential
+    assert "C" in essential.split("Room detail view", 1)[1].split("Player:", 1)[0]
+    assert rendered["questions"] == request["questions"]
+
+
+@pytest.mark.unit
 def test_selected_door_navigation_never_chooses_another_door() -> None:
     selected = {"move_x": 1, "move_y": 0, "shoot_x": 0, "shoot_y": -1, "bomb": False}
     observation = {
@@ -114,6 +132,38 @@ def test_selected_door_navigation_never_chooses_another_door() -> None:
     assert (action["shoot_x"], action["shoot_y"], action["bomb"]) == (0, -1, False)
     assert reason == "model_selected_door_skill"
     observation["doors"] = []
+    assert AgentController().apply(observation, selected) == (selected, "model_direct_no_door_target")
+
+
+@pytest.mark.unit
+def test_controller_collects_clear_room_loot_around_rock_without_combat_override() -> None:
+    engine = Engine(74, 1800)
+    engine.player.update(x=200, y=208)
+    engine.room["cleared"] = True
+    engine.room["rocks"] = [[290, 160, 60, 100]]
+    engine.room["pickups"] = [{"id": "coin-test", "kind": "coin", "x": 400, "y": 208}]
+    selected = {"move_x": -1, "move_y": 0, "shoot_x": 1, "shoot_y": 0, "bomb": True}
+    controller = AgentController()
+    for _ in range(40):
+        action, reason = controller.apply(engine.observe(), selected)
+        if reason != "post_clear_pickup":
+            break
+        assert action["shoot_x"] == action["shoot_y"] == 0 and not action["bomb"]
+        engine.step(action, 3)
+    assert not engine.room["pickups"]
+    assert engine.metrics["coins_collected"] == 1
+    engine.room["enemies"] = [{"id": "enemy"}]
+    assert controller.apply(engine.observe(), selected) == (selected, "model_direct_combat")
+
+
+@pytest.mark.unit
+def test_controller_skips_unavailable_pickups() -> None:
+    observation = Engine(74).observe()
+    observation["room"]["pickups"] = [
+        {"id": "full-heart", "kind": "heart", "x": 320, "y": 208},
+        {"id": "shop-item", "kind": "upgrade", "price": 3, "x": 350, "y": 208},
+    ]
+    selected = {"move_x": 0, "move_y": 0, "shoot_x": 0, "shoot_y": 0, "bomb": False}
     assert AgentController().apply(observation, selected) == (selected, "model_direct_no_door_target")
 
 
@@ -200,6 +250,28 @@ def test_preflight_checks_revision_and_records_seeds(tmp_path: Path, monkeypatch
     assert seen == [(67, 1800, 3, "s67-model"), (68, 1800, 3, "s68-model")]
     with pytest.raises(ValueError, match="distinct"):
         preflight_module.run_preflight("http://127.0.0.1:8000", tmp_path / "bad", seeds=(67, 67))
+
+
+@pytest.mark.unit
+def test_preflight_accepts_an_explicit_candidate_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from honing.backends.rea_issac.model import DecisionClient
+
+    candidate = "candidate-checksum"
+    monkeypatch.setattr(
+        DecisionClient, "health", lambda self: {"metadata": {"revision": candidate, "weightsSha256": candidate}}
+    )
+    seen = []
+
+    def fake_run(_scenario: ReaIssacScenario, _out: Path, _spec: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.append(kwargs["policy_checksum"])
+        return {"success": True}
+
+    monkeypatch.setattr(preflight_module, "run_agent_match", fake_run)
+    monkeypatch.setattr(preflight_module, "audit_agent_run", lambda _out: {"verified": True})
+    summary = preflight_module.run_preflight(
+        "http://127.0.0.1:8000", tmp_path / "candidate", seeds=(75,), expected_revision=candidate
+    )
+    assert summary["checkpoint_sha256"] == candidate and seen == [candidate]
 
 
 @pytest.mark.integration
