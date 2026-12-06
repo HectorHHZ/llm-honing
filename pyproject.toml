@@ -82,6 +82,7 @@ include = ["honing", "honing.*", "integrations", "integrations.brogue_ce", "inte
 
 [tool.setuptools.package-data]
 "honing.harness.methods.meta_harness" = ["SKILL.md"]
+"honing.backends.rea_issac_agent" = ["door_choice_safe_lanes_harness/config/*.json"]
 "integrations.rea_issac" = ["source_facts.json", "web/*", "config/*.json", "tasks/*.jsonl"]
 "integrations.craftax" = ["config/*.json", "tasks/*.jsonl"]
 "integrations.griddly" = ["config/*.json", "tasks/*.jsonl"]
