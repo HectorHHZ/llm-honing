@@ -117,7 +117,12 @@ def test_model_pair_routes_isolated_requests_by_seat(second_port: int, monkeypat
 
 @pytest.mark.functional
 def test_model_pair_cli_replays_both_actions(tmp_path: Path, monkeypatch: Any, decision_server: Any) -> None:
-    url, requests, _ = decision_server
+    url, requests, mutate = decision_server
+
+    def give_each_seat_its_own_choice(reply: dict[str, Any]) -> None:
+        reply["answers"]["action"]["choice"] = "EAST" if "-p0-" in reply["id"] else "WEST"
+
+    mutate[0] = give_each_seat_its_own_choice
     out = tmp_path / "paired"
     monkeypatch.setattr(
         sys,
@@ -137,6 +142,14 @@ def test_model_pair_cli_replays_both_actions(tmp_path: Path, monkeypatch: Any, d
     )
     model_pair.main()
     assert [r["id"].split("-")[1:3] for r in requests] == [["p0", "t0"], ["p1", "t0"], ["p0", "t1"], ["p1", "t1"]]
+    calls = [json.loads(line) for line in (out / "model-calls.jsonl").read_text().splitlines()]
+    assert [call["request"] for call in calls] == requests
+    steps = [json.loads(line) for line in (out / "steps.jsonl").read_text().splitlines()]
+    for index, call in enumerate(calls):
+        expected = reply_for(requests[index])
+        give_each_seat_its_own_choice(expected)
+        assert call["reply"] == expected
+        assert call["reply"]["answers"]["action"]["choice"] == steps[1 + index // 2]["actions"][index % 2]
     audit = replay(out)
     assert audit["verified"] and audit["result"]["steps"] == 2
 
@@ -158,8 +171,18 @@ def test_model_pair_gui_waits_for_both_valid_replies(tmp_path: Path, monkeypatch
         with pytest.raises(ValueError, match="context"):
             app.advance(payload)
         assert app.frame["step"] == 0 and app.history == [] and not app.busy
+        calls_file = tmp_path / "first" / "model-calls.jsonl"
+        assert not calls_file.exists()
         invalid[0] = False
         assert app.advance(payload)["frame"]["step"] == 1
+        calls = [json.loads(line) for line in calls_file.read_text().splitlines()]
+        assert calls == [{"request": req, "reply": reply_for(req)} for req in requests[2:]]
+        app.advance({"policy": "baseline", "frame_hash": app.frame["frame_hash"]})
+        monkeypatch.setattr("integrations.overcooked.recording.new_run", lambda _prefix: tmp_path / "export")
+        exported = app.recorder.snapshot()
+        assert (exported / calls_file.name).read_bytes() == calls_file.read_bytes()
+        assert len(calls_file.read_text().splitlines()) == 2
+        assert replay(exported)["verified"]
         app.reset({})
         assert app.history == []
         assert len(requests) == 4 and requests[0:2] == requests[2:4]

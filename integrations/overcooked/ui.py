@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from integrations.overcooked.decisions import DecisionClient, make_request
 from integrations.overcooked.engine import ACTIONS, LAYOUTS, ROOT, Engine, Scenario, canonical
-from integrations.overcooked.model_pair import choose_actions
+from integrations.overcooked.model_pair import PairRecorder, choose_actions
 from integrations.overcooked.policy import joint_baseline
 from integrations.overcooked.recording import Recorder, new_run, replay
 
@@ -49,7 +49,8 @@ class Application:
 
     def live_recorder(self) -> Recorder:
         controller = "actions" if self.partner_client else "human"
-        return Recorder(self.engine, new_run("live"), {"controller": controller, "kind": "interactive"})
+        recorder = PairRecorder if self.partner_client else Recorder
+        return recorder(self.engine, new_run("live"), {"controller": controller, "kind": "interactive"})
 
     def refresh_picture(self) -> None:
         self.picture = self.engine.png(self.frame)
@@ -101,8 +102,9 @@ class Application:
         try:
             # The HTTP wait occurs outside the state lock; observers can still read the frozen frame.
             request, response = None, None
+            calls: list[dict[str, Any]] = []
             if mode == "model" and self.partner_client:
-                actions = choose_actions((self.client, self.partner_client), before, self.history)
+                actions = choose_actions((self.client, self.partner_client), before, self.history, calls=calls)
                 action = actions[scenario.controlled_player]
             else:
                 actions = joint_baseline(before, scenario.controlled_player, scenario.partner)
@@ -129,6 +131,8 @@ class Application:
                         "chosen": action,
                     },
                 )
+                if calls:
+                    self.recorder.append_calls(calls)
                 self.history.append({"actions": actions, "reward": self.frame["reward"]})
                 self.refresh_picture()
                 if self.frame["status"] != "running":

@@ -286,9 +286,13 @@ pass validation. A failed call leaves that tick unplayed. Use endpoints that
 handle each request independently. The GUI seat and rule-teammate selectors
 apply to human and baseline play when both endpoints are configured.
 
-Paired runs use the existing joint-action recording format. Replay verifies the
-executed actions, kitchen states and score. Single-chef model runs also retain
-their per-decision model inputs and responses for the fixed-teammate evaluation.
+Paired CLI runs and GUI exports include `model-calls.jsonl` once both models
+have played a tick. Each played model tick contributes two rows in chef order.
+Each row contains the full `request` and validated `reply`. For example, the
+request ID `overcooked-p1-t3-<hash>` identifies chef 1, tick 3 and the
+pre-action frame. The reply includes the chosen action and its distribution.
+Human and baseline ticks contribute no model calls. The native replay verifies
+the executed joint actions, kitchen states and score from the usual match files.
 
 #### Opening-role pilot
 
