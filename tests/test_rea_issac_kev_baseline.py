@@ -22,6 +22,7 @@ from honing.backends.rea_issac_agent.ascii_observation_ablation import (
     COMBINED,
     FULL_DETAIL,
     TWO_MAP,
+    TWO_MAP_FOOTPRINT,
     render_ablation_request,
 )
 from honing.backends.rea_issac_agent.ascii_observation_v6 import render_ascii_v6_request
@@ -113,6 +114,24 @@ def test_two_map_input_keeps_floor_and_full_room_detail() -> None:
     assert essential.count("Room detail view") == 1
     assert "Whole room view" not in essential and "Nearby room view" not in essential
     assert "C" in essential.split("Room detail view", 1)[1].split("Player:", 1)[0]
+    assert rendered["questions"] == request["questions"]
+
+
+@pytest.mark.unit
+def test_two_map_footprint_keeps_boss_size_without_middle_map() -> None:
+    scenario = ReaIssacScenario(74, 1800, 3)
+    observation = Engine(scenario.seed, scenario.max_ticks).observe()
+    observation["room"]["enemies"] = [
+        {"id": "warden", "kind": "boss", "x": 320, "y": 140, "radius": 26, "health": 100}
+    ]
+    request = make_request(observation, scenario, parse_harness(seed_harness(HARNESS)), [])
+    rendered = render_ablation_request(request, observation, None, TWO_MAP_FOOTPRINT)
+    essential = rendered["parts"]["essential"][0]
+    assert essential.count("Floor map") == 1
+    assert essential.count("Room detail view") == 1
+    assert "Whole room view" not in essential and "Nearby room view" not in essential
+    detail = essential.split("Room detail view", 1)[1].split("Player:", 1)[0]
+    assert "BBB" in detail
     assert rendered["questions"] == request["questions"]
 
 
