@@ -17,6 +17,12 @@ from honing.backends.rea_issac.model import make_request
 from honing.backends.rea_issac.scenarios import ReaIssacScenario
 from honing.backends.rea_issac_agent import checkpoint as checkpoint_module
 from honing.backends.rea_issac_agent import model_preflight as preflight_module
+from honing.backends.rea_issac_agent.ascii_observation_ablation import (
+    BOSS_FOOTPRINT,
+    COMBINED,
+    FULL_DETAIL,
+    render_ablation_request,
+)
 from honing.backends.rea_issac_agent.ascii_observation_v6 import render_ascii_v6_request
 from honing.backends.rea_issac_agent.controller import MODEL_DOOR_CHOICE, AgentController
 from honing.backends.rea_issac_agent.match import _model_request, audit_agent_run, run_agent_match
@@ -56,6 +62,40 @@ def test_ascii_input_adds_maps_without_removing_combat_choices() -> None:
     assert "Floor map" in rendered["parts"]["essential"][0]
     assert "Whole room" in rendered["parts"]["essential"][0]
     assert "Nearby room" in rendered["parts"]["essential"][0]
+
+
+@pytest.mark.unit
+def test_full_detail_and_boss_footprint_are_independent_input_changes() -> None:
+    scenario = ReaIssacScenario(1002, 1800, 3)
+    observation = Engine(scenario.seed, scenario.max_ticks).observe()
+    observation["room"]["cleared"] = False
+    observation["room"]["enemies"] = [
+        {"id": "far", "kind": "chaser", "x": 80, "y": 330, "radius": 13, "health": 10},
+        {"id": "warden", "kind": "boss", "x": 320, "y": 140, "radius": 26, "health": 100},
+    ]
+    observation["bullets"] = [{"x": 320, "y": 140, "vx": 0, "vy": 0, "radius": 4, "life": 12, "hostile": True}]
+    request = make_request(observation, scenario, parse_harness(seed_harness(HARNESS)), [])
+
+    def map_rows(text: str, label: str) -> list[str]:
+        lines = text.splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith(label))
+        end = next(i for i in range(start + 2, len(lines)) if lines[i].startswith("+"))
+        return lines[start + 2 : end]
+
+    inputs = {
+        profile: render_ablation_request(request, observation, None, profile)
+        for profile in (FULL_DETAIL, BOSS_FOOTPRINT, COMBINED)
+    }
+    assert all(rendered["questions"] == request["questions"] for rendered in inputs.values())
+    full = inputs[FULL_DETAIL]["parts"]["essential"][0]
+    boss = inputs[BOSS_FOOTPRINT]["parts"]["essential"][0]
+    both = inputs[COMBINED]["parts"]["essential"][0]
+    assert "C" in "".join(map_rows(full, "Room detail view"))
+    assert "C" not in "".join(map_rows(boss, "Nearby room view"))
+    for text, label in ((boss, "Whole room view"), (boss, "Nearby room view"), (both, "Room detail view")):
+        assert any("BBB" in row for row in map_rows(text, label))
+    assert map_rows(both, "Room detail view")[7][17] == "X"  # Hostile bullet overlapping the boss.
+    assert "WWW" not in both
 
 
 @pytest.mark.unit
