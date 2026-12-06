@@ -17,7 +17,11 @@ from honing.backends.rea_issac.match import run_match
 from honing.backends.rea_issac.model import DecisionClient, validate_reply
 from honing.backends.rea_issac.replay import audit_run
 from honing.backends.rea_issac.scenarios import ReaIssacScenario
-from honing.backends.rea_issac_agent.ascii_observation_v6 import ASCII_OBSERVATION_V6, render_ascii_v6_request
+from honing.backends.rea_issac_agent.ascii_observation_ablation import (
+    BASE,
+    PROFILES,
+    render_ablation_request,
+)
 from honing.backends.rea_issac_agent.controller import MODEL_DOOR_CHOICE, AgentController
 from honing.core import HarnessSpec
 
@@ -30,20 +34,13 @@ def _digest(value: object) -> str:
 
 
 def _renderer_checksum(profile: str) -> str:
-    if profile != ASCII_OBSERVATION_V6:
-        raise ValueError("baseline uses ascii-v6")
+    if profile not in PROFILES:
+        raise ValueError("unknown observation profile")
     root = Path(__file__).parent
-    data = b"".join(
-        (root / name).read_bytes()
-        for name in (
-            "ascii_observation.py",
-            "ascii_observation_v2.py",
-            "ascii_observation_v3.py",
-            "ascii_observation_v4.py",
-            "ascii_observation_v5.py",
-            "ascii_observation_v6.py",
-        )
-    )
+    names = [f"ascii_observation{suffix}.py" for suffix in ("", "_v2", "_v3", "_v4", "_v5", "_v6")]
+    if profile != BASE:
+        names.append("ascii_observation_ablation.py")
+    data = b"".join((root / name).read_bytes() for name in names)
     return hashlib.sha256(data).hexdigest()
 
 
@@ -166,7 +163,7 @@ def _action_reply(request: dict[str, Any], action: dict[str, Any]) -> dict[str, 
 
 
 @contextmanager
-def _agent_server(upstream: DecisionClient, records: Path) -> Iterator[str]:
+def _agent_server(upstream: DecisionClient, records: Path, profile: str) -> Iterator[str]:
     controller = AgentController()
     health = upstream.health()
     active_door: dict[str, Any] | None = None
@@ -213,7 +210,7 @@ def _agent_server(upstream: DecisionClient, records: Path) -> Iterator[str]:
                     }
                 else:
                     model_request = _model_request(_ordered_model_input(request), MODEL_DOOR_CHOICE, observation)
-                    model_request = render_ascii_v6_request(model_request, observation, previous)
+                    model_request = render_ablation_request(model_request, observation, previous, profile)
                     original = upstream._request("/v1/decide", model_request)
                     selected = _selected_from_response(request, original, MODEL_DOOR_CHOICE, model_request)
                     executed, reason = controller.apply(observation, selected)
@@ -278,19 +275,27 @@ def _agent_server(upstream: DecisionClient, records: Path) -> Iterator[str]:
 
 
 def run_agent_match(
-    scenario: ReaIssacScenario, out: Path, spec: HarnessSpec, *, decision_server: str, policy_checksum: str
+    scenario: ReaIssacScenario,
+    out: Path,
+    spec: HarnessSpec,
+    *,
+    decision_server: str,
+    policy_checksum: str,
+    observation_profile: str = BASE,
 ) -> dict[str, Any]:
     """Run the single-model baseline without changing the frozen game recorder."""
+    if observation_profile not in PROFILES:
+        raise ValueError("unknown observation profile")
     upstream = DecisionClient(decision_server)
-    with _agent_server(upstream, out / "agent_decisions.jsonl") as proxy:
+    with _agent_server(upstream, out / "agent_decisions.jsonl", observation_profile) as proxy:
         result = run_match(scenario, out, spec, policy="model", decision_server=proxy, policy_checksum=policy_checksum)
     records_path = out / "agent_decisions.jsonl"
     metadata = {
         "format": FORMAT,
         "controller_mode": MODEL_DOOR_CHOICE,
-        "observation_profile": ASCII_OBSERVATION_V6,
+        "observation_profile": observation_profile,
         "controller_sha256": hashlib.sha256((Path(__file__).parent / "controller.py").read_bytes()).hexdigest(),
-        "observation_renderer_sha256": _renderer_checksum(ASCII_OBSERVATION_V6),
+        "observation_renderer_sha256": _renderer_checksum(observation_profile),
         "agent_decisions_sha256": hashlib.sha256(records_path.read_bytes()).hexdigest(),
         "commit_doors": True,
         "upstream_model_calls": sum(
@@ -310,11 +315,11 @@ def audit_agent_run(out: Path) -> dict[str, Any]:
     if (
         metadata["format"] != FORMAT
         or metadata["controller_mode"] != MODEL_DOOR_CHOICE
-        or metadata["observation_profile"] != ASCII_OBSERVATION_V6
+        or metadata["observation_profile"] not in PROFILES
         or not metadata["commit_doors"]
         or metadata["controller_sha256"]
         != hashlib.sha256((Path(__file__).parent / "controller.py").read_bytes()).hexdigest()
-        or metadata["observation_renderer_sha256"] != _renderer_checksum(ASCII_OBSERVATION_V6)
+        or metadata["observation_renderer_sha256"] != _renderer_checksum(metadata["observation_profile"])
         or metadata["agent_decisions_sha256"] != hashlib.sha256(records_path.read_bytes()).hexdigest()
     ):
         raise ValueError("agent metadata changed")
@@ -348,7 +353,9 @@ def audit_agent_run(out: Path) -> dict[str, Any]:
                 raise ValueError("model-selected door continuation changed")
         else:
             model_request = _model_request(_ordered_model_input(request), MODEL_DOOR_CHOICE, observation)
-            model_request = render_ascii_v6_request(model_request, observation, previous)
+            model_request = render_ablation_request(
+                model_request, observation, previous, metadata["observation_profile"]
+            )
             if record.get("model_request_wire") != json.dumps(model_request, allow_nan=False):
                 raise ValueError("model input changed")
             selected = _selected_from_response(request, record["model_response"], MODEL_DOOR_CHOICE, model_request)

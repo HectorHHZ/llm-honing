@@ -11,6 +11,7 @@ from typing import Any
 from honing.backends.rea_issac.harness import seed_harness
 from honing.backends.rea_issac.model import DecisionClient
 from honing.backends.rea_issac.scenarios import ReaIssacScenario
+from honing.backends.rea_issac_agent.ascii_observation_ablation import BASE, PROFILES
 from honing.backends.rea_issac_agent.checkpoint import REVISION
 from honing.backends.rea_issac_agent.match import audit_agent_run, run_agent_match
 
@@ -19,9 +20,13 @@ HARNESS = Path(__file__).parent / "door_choice_safe_lanes_harness"
 ENGINE_SHA256 = "36b71568a5016503ed619d85df365f66ce810966d04cb111afd24ce70082e651"
 
 
-def run_preflight(server_url: str, output: Path, *, seeds: tuple[int, ...]) -> dict[str, Any]:
+def run_preflight(
+    server_url: str, output: Path, *, seeds: tuple[int, ...], observation_profile: str = BASE
+) -> dict[str, Any]:
     if not seeds or len(set(seeds)) != len(seeds):
         raise ValueError("seeds must be nonempty and distinct")
+    if observation_profile not in PROFILES:
+        raise ValueError("unknown observation profile")
     if output.exists():
         raise FileExistsError(output)
     engine_hash = hashlib.sha256((ROOT / "integrations/rea_issac/engine.py").read_bytes()).hexdigest()
@@ -40,6 +45,7 @@ def run_preflight(server_url: str, output: Path, *, seeds: tuple[int, ...]) -> d
         "seeds": list(seeds),
         "decision_frames": 3,
         "max_ticks": 1800,
+        "observation_profile": observation_profile,
         "games": [],
     }
 
@@ -50,7 +56,14 @@ def run_preflight(server_url: str, output: Path, *, seeds: tuple[int, ...]) -> d
     try:
         for scenario in scenarios:
             run_dir = output / f"s{scenario.seed}-model"
-            result = run_agent_match(scenario, run_dir, spec, decision_server=server_url, policy_checksum=REVISION)
+            result = run_agent_match(
+                scenario,
+                run_dir,
+                spec,
+                decision_server=server_url,
+                policy_checksum=REVISION,
+                observation_profile=observation_profile,
+            )
             audit = audit_agent_run(run_dir)
             summary["games"].append({"seed": scenario.seed, "result": result, "audit": audit})
             save()
@@ -68,8 +81,11 @@ def main() -> None:
     parser.add_argument("--decision-server", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seeds", type=int, nargs="+", required=True)
+    parser.add_argument("--observation-profile", choices=PROFILES, default=BASE)
     args = parser.parse_args()
-    run_preflight(args.decision_server, args.out, seeds=tuple(args.seeds))
+    run_preflight(
+        args.decision_server, args.out, seeds=tuple(args.seeds), observation_profile=args.observation_profile
+    )
 
 
 if __name__ == "__main__":
