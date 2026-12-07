@@ -16,7 +16,9 @@ directory next to ``$FAKE_PROC``.
 ``nsenter`` runs the argv after ``--preserve-credentials`` here, on this machine, with ``timeout``
 from ``$FAKE_TIMEOUT_BIN`` first on PATH, unless the behaviour says ``nsenter_fail`` (it then
 exits 1 before running anything, as when the target is gone). ``ip link set lo up`` is answered,
-not run, exiting ``loopback_exit`` (default 0). It never runs a command that holds
+not run, exiting ``loopback_exit`` (default 0). An agent command's ``unshare --user ...`` prefix is
+dropped, and the sandbox's ``id -u`` check under it is answered with ``agent_uid`` (default 1000),
+exiting ``agent_uid_exit`` (default 0). It never runs a command that holds
 ``kill -KILL``: the sandbox's stop script would kill every process of this user here. Such a
 command prints ``stop_stdout`` and ``stop_stderr`` and exits ``stop_exit`` from the behaviour.
 
@@ -71,6 +73,16 @@ def _nsenter(argv: list[str], behaviour: dict[str, object]) -> int:
         sys.stderr.write("nsenter: cannot open /proc/1/ns/user: No such file or directory\n")
         return 1
     command = argv[argv.index("--preserve-credentials") + 1 :]
+    if command[4:5] == ["unshare"]:
+        # An agent command: the user namespace is not made here (macOS has no unshare); the command runs as is.
+        rest = command[5:]
+        while rest and rest[0].startswith("--"):
+            rest = rest[1:]
+        command = command[:4] + rest
+        if rest == ["timeout", "--kill-after", "5", "30", "bash", "-c", "id -u"]:
+            sys.stderr.write(command[3] + "\n")
+            sys.stdout.write(str(behaviour.get("agent_uid", "1000")) + "\n")
+            return int(behaviour.get("agent_uid_exit", 0))  # type: ignore[call-overload]
     if command[4:] == ["timeout", "--kill-after", "5", "30", "bash", "-c", "ip link set lo up"]:
         sys.stderr.write(command[3] + "\n")  # the loopback is the host's here, and up
         return int(behaviour.get("loopback_exit", 0))  # type: ignore[call-overload]

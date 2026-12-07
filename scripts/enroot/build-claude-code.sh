@@ -7,9 +7,10 @@
 # It is integrations/claude-code/Dockerfile's image, built without Docker: the same Debian base, pinned by the same
 # digest (enroot checks every layer's sha256), the same Node and Claude Code versions and Node checksums, all read from
 # that Dockerfile so the two cannot drift. Three things are added for enroot: socat and iproute2 (the sandbox's egress
-# forwarder, and bringing up the loopback of its network namespace), and an `agent` user with uid 0. An enroot sandbox
-# maps one uid, the caller's, so the agent and root are the same user there; slime's `chown -R agent:agent` must
-# succeed. The pid and network namespaces isolate the sandbox, not the uid.
+# forwarder, and bringing up the loopback of its network namespace), and two users. An enroot sandbox maps one uid, the
+# caller's, to root, so `agent` (user and group) is uid 0 there: the only uid slime's `chown -R agent:agent`, run as
+# root, can give files to. The agent's commands run as uid 1000 in a user namespace of their own (EnrootSandbox's
+# AGENT_UID), which maps back to that root; `honing-agent` names uid 1000, with agent's home, for its own lookups.
 #
 # The image is about 1 GB unpacked; the build works under ENROOT_BUILD_DIR (default /tmp), which must be node-local
 # disk with that much room, and needs the network (Docker Hub, Debian's mirrors, nodejs.org, npm).
@@ -70,6 +71,9 @@ npm install -g --prefix=/usr/local --no-audit --no-fund "@anthropic-ai/claude-co
 npm cache clean --force
 /usr/local/bin/claude --version
 grep -q '^agent:' /etc/passwd || echo 'agent:x:0:0:agent:/home/agent:/bin/bash' >> /etc/passwd
+grep -q '^agent:' /etc/group || echo 'agent:x:0:' >> /etc/group
+grep -q '^honing-agent:' /etc/passwd || echo 'honing-agent:x:1000:1000:agent:/home/agent:/bin/bash' >> /etc/passwd
+grep -q '^honing-agent:' /etc/group || echo 'honing-agent:x:1000:' >> /etc/group
 # The sandbox's mount points, so its read-only root need not create them.
 mkdir -p /home/agent /workspace /run/honing /run/honing-egress
 BUILD

@@ -29,6 +29,8 @@ scripts/enroot/build-claude-code.sh /tmp/honing-claude-code.sqsh
 ```
 
 The script reads the Debian digest, the Node and Claude Code versions and Node's checksums from the Dockerfile, so
-the two images cannot drift. It adds socat and iproute2 (the sandbox's egress forwarder and loopback) and gives the
-`agent` user uid 0, since an enroot sandbox maps one uid only. The image is about 1 GB unpacked: build it on
+the two images cannot drift. It adds socat and iproute2 (the sandbox's egress forwarder and loopback), gives the
+`agent` user and group uid 0 (an enroot sandbox maps one uid, as root, so that is the only owner slime's `chown` can
+set), and names uid 1000 `honing-agent`: the agent's commands run as uid 1000 in a user namespace of their own, so the
+agent is not root. The image is about 1 GB unpacked: build it on
 node-local disk (`ENROOT_BUILD_DIR`, default `/tmp`).

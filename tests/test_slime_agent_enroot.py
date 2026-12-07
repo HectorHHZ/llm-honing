@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from honing.backends.docker.sandbox import LocalContainerSandbox, SandboxError
-from honing.backends.enroot.sandbox import EnrootSandbox
+from honing.backends.enroot.sandbox import AGENT_UID, EnrootSandbox
 from honing.backends.slime import AgentEpisodeSettings, AgentWorkerError
 from honing.backends.slime import agent_episode as files
 from honing.backends.slime import agent_worker as worker
@@ -125,6 +125,7 @@ def test_an_enroot_episode_gets_an_enroot_sandbox_whose_only_way_out_is_the_adap
     assert sandbox.egress is not None
     assert (sandbox.egress.target_host, sandbox.egress.target_port) == ("127.0.0.1", 43210)
     assert [mount.path for mount in sandbox.tmpfs] == [files.WORKDIR, "/tmp", files.AGENT_HOME, files.RUN_DIR]
+    # No IS_SANDBOX: the agent runs as AGENT_UID, not root, so Claude Code's root check passes without it.
     assert sandbox.environment == {"GIT_CONFIG_SYSTEM": files.GIT_CONFIG_SYSTEM, "DISABLE_AUTOUPDATER": "1"}
     assert sandbox.lifetime_seconds == episode.lifetime_seconds
     assert sandbox.sandbox_id.startswith(episode.name_prefix)
@@ -267,3 +268,27 @@ def test_a_killed_enroot_episode_takes_its_init_and_its_directory(
             os.kill(init, 9)
     assert not (directory / "enroot-fake").exists()
     assert removed(docker_log) == []
+
+
+@pytest.mark.unit
+def test_an_enroot_runtime_dir_too_long_for_the_egress_socket_is_refused_with_the_settings() -> None:
+    # The socket path is the directory, a 60-character sandbox id and /egress/adapter.sock: 100 bytes at 19.
+    assert AgentEpisodeSettings(image="i.sqsh", runtime="enroot", enroot_runtime_dir="/" + "d" * 18)
+    with pytest.raises(ContractError, match=r"enroot_runtime_dir is too long.*longer than 100 bytes"):
+        AgentEpisodeSettings(image="i.sqsh", runtime="enroot", enroot_runtime_dir="/" + "d" * 19)
+    # The default fits, and a Docker episode never binds the socket.
+    assert AgentEpisodeSettings(image="i.sqsh", runtime="enroot")
+    assert AgentEpisodeSettings(image="i", enroot_runtime_dir="/" + "d" * 200)
+
+
+@pytest.mark.unit
+def test_the_enroot_image_has_the_users_the_sandbox_runs_as() -> None:
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "enroot" / "build-claude-code.sh").read_text()
+    # agent is root's uid (the only owner root can chown to), in /etc/passwd and /etc/group; AGENT_UID is named.
+    for line in (
+        "agent:x:0:0:agent:/home/agent:/bin/bash' >> /etc/passwd",
+        "agent:x:0:' >> /etc/group",
+        f"honing-agent:x:{AGENT_UID}:{AGENT_UID}:agent:/home/agent:/bin/bash' >> /etc/passwd",
+        f"honing-agent:x:{AGENT_UID}:' >> /etc/group",
+    ):
+        assert line in script, line

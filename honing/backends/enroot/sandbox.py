@@ -15,9 +15,17 @@ and every command after that enters those namespaces with ``nsenter`` from the h
 the agent sees its own processes only, can signal nothing outside, and has a loopback
 interface and nothing else.
 
-There is one user. ``root`` in the container is the caller on the host, and so is
-``agent``: the image's ``/etc/passwd`` gives ``agent`` uid 0, since no second uid is
-mapped (slime's ``chown -R agent:agent`` must succeed). ``user`` picks ``HOME`` only.
+Enroot maps one uid, the caller's, to ``root`` (``--root``): the init needs root in its
+namespaces to create the pid and network namespaces and bring up their loopback. Commands
+run as ``agent`` go one user namespace further down (``unshare --user``), where uid
+:data:`AGENT_UID` is the caller again. So the agent reads and writes what root made in the
+container, its files are the caller's on the host, and root in the container (the caller)
+can still signal it, but it is not root: it has no capability over the container's mounts
+(it cannot unmount the ``/dev/null`` bound over ``/dev/log`` or remount the root
+read-write) or its network, and Claude Code's refusal to skip permissions as root does not
+apply. The image's ``/etc/passwd`` gives ``agent`` uid 0, the only uid root can ``chown``
+to (slime's ``chown -R agent:agent`` must succeed), and names :data:`AGENT_UID`
+``honing-agent`` with ``agent``'s home, for the agent's own lookups.
 The root filesystem is the image, read-only; the writable paths are size- and
 file-capped tmpfs mounts (:class:`~honing.backends.docker.sandbox.Tmpfs`). There is no
 memory or process cap: enroot does not delegate a cgroup. The caller's own job's limits
@@ -39,6 +47,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import shlex
 import shutil
 import signal
 import time
@@ -70,6 +79,10 @@ ExecResult = tuple[int, str, str]
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Each user's HOME: slime runs as root or as the agent, and both are the one mapped uid.
 HOMES: Mapping[str, str] = {"root": "/root", "agent": "/home/agent"}
+# The agent's uid in its own user namespace, where it maps to the container's root (the caller on the host).
+AGENT_UID = 1000
+# Runs the rest of the command as AGENT_UID, in a user namespace below the container's.
+AGENT_PREFIX = ("unshare", "--user", f"--map-user={AGENT_UID}", f"--map-group={AGENT_UID}")
 # Where the egress socket's directory is bound in the container.
 EGRESS_DIR = "/run/honing-egress"
 EGRESS_SOCKET = "adapter.sock"
@@ -84,7 +97,7 @@ INIT = (
     ' && end=$((SECONDS + $1)) && while [ "$SECONDS" -lt "$end" ]; do read -r -t 5 -u 3 _; done'
 )
 # sockaddr_un holds 108 bytes on Linux and 104 on macOS, the terminating NUL included.
-_SOCKET_PATH_BYTES = 100
+SOCKET_PATH_BYTES = 100
 _READY_SECONDS = 60.0
 _READY_POLL_SECONDS = 0.1
 _STOP_SECONDS = 30.0
@@ -92,9 +105,27 @@ _STOP_AGENT_SECONDS = 30
 _FORWARD_READY_SECONDS = 10.0
 _WRITE_SCRIPT = 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"'
 _EXTRACT_SCRIPT = 'mkdir -p -- "$1" && exec tar -x -f - -C "$1" --no-same-owner'
+# A process's start time (field 22 of /proc/<pid>/stat, in clock ticks since boot) into $start, read with
+# builtins. The command name (field 2) may hold spaces and parentheses, so the fields after its last ") " are split.
+_START_TIME = """start_of() {
+  start=
+  read -r line < "/proc/$1/stat" 2>/dev/null || return 1
+  rest=${line##*) }
+  read -r -a fields <<< "$rest"
+  start=${fields[19]}
+}
+"""
+# Starts socat detached and prints its pid and start time: the pair names it even after the pid is reused.
+_FORWARD_SCRIPT = _START_TIME + """setsid socat "$1" "$2" < /dev/null > /dev/null 2>&1 &
+p=$!
+start_of "$p" && echo "$p $start"
+"""
 # Kills every process in the container but pid 1 and this script's own (timeout, bash, its subshell),
-# prints how many it signalled, then waits until only those are left. Zombies are dead already.
-_STOP_SCRIPT = """keep() { [ "$1" = 1 ] || [ "$1" = "$$" ] || [ "$1" = "$PPID" ] || [ "$1" = "$BASHPID" ]; }
+# prints how many it signalled, then waits until only those are left. Zombies are dead already. The egress
+# forwarder ($fwd_pid started at $fwd_start, set before this script) is killed too but not counted: the sandbox
+# started it, not the agent, so the count means what Docker's ``pkill -u agent`` count means.
+_STOP_SCRIPT = _START_TIME + """
+keep() { [ "$1" = 1 ] || [ "$1" = "$$" ] || [ "$1" = "$PPID" ] || [ "$1" = "$BASHPID" ]; }
 alive() {
   # Builtins only: a forked helper (awk, a subshell) would list itself and never let the list empty.
   for d in /proc/[0-9]*; do
@@ -107,7 +138,11 @@ alive() {
   done
 }
 n=0
-for p in $(alive); do kill -KILL "$p" 2>/dev/null && n=$((n + 1)); done
+for p in $(alive); do
+  counted=1
+  [ "$p" = "$fwd_pid" ] && start_of "$p" && [ "$start" = "$fwd_start" ] && counted=0
+  kill -KILL "$p" 2>/dev/null && n=$((n + counted))
+done
 echo "$n"
 for _ in $(seq 1 100); do [ -z "$(alive)" ] && exit 0; sleep 0.1; done
 echo "left: $(alive | tr '\\n' ' ')" >&2
@@ -166,6 +201,24 @@ def init_pid(proc: Path, sandbox_id: str) -> int | None:
                 pids = line.split()[1:]
                 if len(pids) >= 2 and pids[-1] == "1":
                     return int(entry.name)
+    return None
+
+
+def new_sandbox_id(name_prefix: str) -> str:
+    """A fresh sandbox id: ``name_prefix``, then 33 characters. Its runtime directory is named after it."""
+    return f"{name_prefix}-{uuid.uuid4().hex}"
+
+
+def egress_socket_path(runtime_dir: Path, sandbox_id: str) -> Path:
+    """Where the sandbox ``sandbox_id`` under ``runtime_dir`` serves its egress socket on the host."""
+    return runtime_dir / sandbox_id / "egress" / EGRESS_SOCKET
+
+
+def socket_path_problem(runtime_dir: Path, sandbox_id: str) -> str | None:
+    """Why that socket cannot be bound (its path is past :data:`SOCKET_PATH_BYTES`), or ``None``."""
+    socket = egress_socket_path(runtime_dir, sandbox_id)
+    if len(os.fsencode(socket)) > SOCKET_PATH_BYTES:
+        return f"the egress socket's path is longer than {SOCKET_PATH_BYTES} bytes: {socket}"
     return None
 
 
@@ -292,15 +345,16 @@ class EnrootSandbox:
         self.enroot = enroot
         self.nsenter = nsenter
         self.proc = proc
-        self.sandbox_id = f"{name_prefix}-{uuid.uuid4().hex}"
+        self.sandbox_id = new_sandbox_id(name_prefix)
         self.directory = runtime_dir / self.sandbox_id
-        self.egress_dir = self.directory / "egress"
-        socket = self.egress_dir / EGRESS_SOCKET
-        if egress is not None and len(os.fsencode(socket)) > _SOCKET_PATH_BYTES:
-            raise ValueError(f"the egress socket's path is longer than {_SOCKET_PATH_BYTES} bytes: {socket}")
+        self.egress_dir = egress_socket_path(runtime_dir, self.sandbox_id).parent
+        if egress is not None and (problem := socket_path_problem(runtime_dir, self.sandbox_id)) is not None:
+            raise ValueError(problem)
         self.init_pid: int | None = None
         self._holder: asyncio.subprocess.Process | None = None
         self._forwarder: _Forwarder | None = None
+        # The egress forwarder's pid and start time in the container, once it runs.
+        self._forwarder_process: tuple[str, str] | None = None
         self._entered = False
 
     def _enroot_env(self) -> dict[str, str]:
@@ -406,9 +460,18 @@ class EnrootSandbox:
             if self.init_pid is not None:
                 # A new network namespace's loopback starts down, and 127.0.0.1 is then no usable address.
                 code, _, err = await self.exec("ip link set lo up", timeout=30)
-                if code == 0:
-                    return
-                raise SandboxError(f"cannot bring up the loopback in {self.sandbox_id} (exit {code}): {err[-500:]}")
+                if code != 0:
+                    raise SandboxError(
+                        f"cannot bring up the loopback in {self.sandbox_id} (exit {code}): {err[-500:]}"
+                    )
+                # Every agent command needs a user namespace of its own; say so here if the host refuses them.
+                code, out, err = await self.exec("id -u", user="agent", timeout=30)
+                if code != 0 or out.strip() != str(AGENT_UID):
+                    raise SandboxError(
+                        f"cannot run as uid {AGENT_UID} in a user namespace in {self.sandbox_id}"
+                        f" (exit {code}): {(err or out)[-500:]}"
+                    )
+                return
             await asyncio.sleep(_READY_POLL_SECONDS)
         raise SandboxError(f"sandbox {self.sandbox_id} did not start in {_READY_SECONDS:.0f}s: {self._holder_log()}")
 
@@ -427,9 +490,12 @@ class EnrootSandbox:
             raise SandboxError(f"the image {self.image} has no socat, which the sandbox's egress needs: {err[-200:]}")
         listen = f"TCP-LISTEN:{egress.port},bind=127.0.0.1,fork,reuseaddr"
         connect = f"UNIX-CONNECT:{EGRESS_DIR}/{EGRESS_SOCKET}"
-        code, _, err = await self.exec(f"setsid socat {listen} {connect} < /dev/null > /dev/null 2>&1 &", timeout=30)
-        if code != 0:
-            raise SandboxError(f"cannot start the egress forwarder in {self.sandbox_id}: {err[-500:]}")
+        script = f"set -- {shlex.quote(listen)} {shlex.quote(connect)}\n{_FORWARD_SCRIPT}"
+        code, out, err = await self.exec(script, timeout=30)
+        started = out.split()
+        if code != 0 or len(started) != 2 or not all(part.isdigit() for part in started):
+            raise SandboxError(f"cannot start the egress forwarder in {self.sandbox_id}: {(err or out)[-500:]}")
+        self._forwarder_process = (started[0], started[1])
         needle = f":{egress.port:04X} 00000000:0000 0A"
         deadline = time.monotonic() + _FORWARD_READY_SECONDS
         while time.monotonic() < deadline:
@@ -508,8 +574,9 @@ class EnrootSandbox:
         timeout_seconds: float,
     ) -> tuple[int, str, str] | None:
         """Run ``argv`` in the container. ``None`` means ``nsenter`` ran past ``timeout_seconds``."""
+        prefix = AGENT_PREFIX if user == "agent" else ()
         result = await _run(
-            [*self.nsenter_argv(), *_WRAPPER, *argv],
+            [*self.nsenter_argv(), *_WRAPPER, *prefix, *argv],
             stdin=stdin,
             timeout_seconds=timeout_seconds,
             env=self._env(user, env),
@@ -589,11 +656,15 @@ class EnrootSandbox:
     async def stop_agent(self) -> int:
         """Kill every process in the container but its pid 1, and wait until they are gone.
 
-        Returns how many were signalled. The worker calls this instead of
-        ``pkill -u agent``: with one uid, that would match the container's pid 1,
+        Returns how many of the agent's were signalled: the egress forwarder, which the
+        sandbox started, is killed too but not counted, as Docker's proxy is in another
+        container. The worker calls this instead of ``pkill -u agent``: every process in the
+        container is the caller's uid on the host, so that would match the container's pid 1,
         and in a container without a pid namespace, every process of the caller's.
         """
-        code, out, err = await self.exec(_STOP_SCRIPT, timeout=_STOP_AGENT_SECONDS)
+        pid, start = self._forwarder_process or ("", "")
+        script = f"fwd_pid={pid} fwd_start={start}\n{_STOP_SCRIPT}"
+        code, out, err = await self.exec(script, timeout=_STOP_AGENT_SECONDS)
         if code != 0:
             raise SandboxError(f"the agent's processes outlived kill in {self.sandbox_id}: {err.strip()[-200:]}")
         try:

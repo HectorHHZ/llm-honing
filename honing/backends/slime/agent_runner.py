@@ -44,7 +44,7 @@ from pathlib import Path, PurePosixPath
 
 from honing.backends.docker.egress import prune_argv
 from honing.backends.docker.sandbox import ContainerLimits
-from honing.backends.enroot.sandbox import init_pid
+from honing.backends.enroot.sandbox import init_pid, new_sandbox_id, socket_path_problem
 from honing.backends.slime import agent_episode as files
 from honing.backends.slime.trainer import SlimeEnvironment
 from honing.core import (
@@ -103,6 +103,11 @@ class AgentWorkerError(HoningError):
 
 class HarnessRefusedError(ContractError):
     """A ``claude_code`` harness Claude Code cannot take; :meth:`SlimeEpisodeRunner.run` returns it as a refusal."""
+
+
+def episode_name_prefix() -> str:
+    """A fresh name for one episode's sandbox and its proxy, of the same length every time."""
+    return f"honing-episode-{uuid.uuid4().hex[:12]}"
 
 
 @dataclass(frozen=True)
@@ -195,8 +200,8 @@ class AgentEpisodeSettings:
             raise ContractError("AgentEpisodeSettings.image must name an image")
         if self.runtime not in files.RUNTIMES:
             raise ContractError(f"AgentEpisodeSettings.runtime must be one of {files.RUNTIMES}, not {self.runtime!r}")
-        if self.runtime == files.RUNTIME_ENROOT and self.network != files.NETWORK_RESTRICTED:
-            raise ContractError("an enroot sandbox has only the restricted network")
+        if self.runtime == files.RUNTIME_ENROOT:
+            self._check_enroot_settings()
         for name in (
             "time_budget_seconds",
             "setup_timeout_seconds",
@@ -223,6 +228,14 @@ class AgentEpisodeSettings:
                 f"the sandbox must outlive the worker's deadline, {self.worker_timeout_seconds}s,"
                 f" not {self.sandbox_lifetime_seconds}s"
             )
+
+    def _check_enroot_settings(self) -> None:
+        if self.network != files.NETWORK_RESTRICTED:
+            raise ContractError("an enroot sandbox has only the restricted network")
+        # A sandbox id as long as every episode's: the socket path is checked here, not when the episode starts.
+        problem = socket_path_problem(Path(self.enroot_runtime_dir), new_sandbox_id(episode_name_prefix()))
+        if problem is not None:
+            raise ContractError(f"AgentEpisodeSettings.enroot_runtime_dir is too long: {problem}")
 
     @property
     def worker_timeout_seconds(self) -> int:
@@ -384,7 +397,7 @@ def episode_record(
             "tmp_inodes": settings.tmp_inodes,
             "home_inodes": settings.home_inodes,
             "lifetime_seconds": settings.sandbox_lifetime_seconds,
-            "name_prefix": f"honing-episode-{uuid.uuid4().hex[:12]}",
+            "name_prefix": episode_name_prefix(),
             "runtime": settings.runtime,
             "enroot_runtime_dir": settings.enroot_runtime_dir,
         },

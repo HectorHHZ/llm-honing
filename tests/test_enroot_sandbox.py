@@ -23,6 +23,8 @@ import pytest
 
 from honing.backends.docker.sandbox import SandboxError, SandboxTimeoutError, Tmpfs
 from honing.backends.enroot.sandbox import (
+    AGENT_PREFIX,
+    AGENT_UID,
     EGRESS_DIR,
     SHM,
     EnrootSandbox,
@@ -333,7 +335,10 @@ def test_a_cancelled_sandbox_still_kills_its_init_and_removes_its_files(fake: Ca
 
     async def scenario() -> int:
         task = asyncio.ensure_future(body())
-        await started.wait()
+        # A sandbox that fails to start ends the task before it is ever entered: fail on that, don't wait forever.
+        await asyncio.wait({task, asyncio.ensure_future(started.wait())}, return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            task.result()
         assert sandbox.init_pid is not None
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -402,6 +407,70 @@ def test_stop_agent_raises_when_processes_survive_or_its_output_is_garbled(
 
     with pytest.raises(SandboxError, match=match):
         asyncio.run(scenario())
+
+
+@pytest.mark.functional
+def test_agent_commands_run_in_a_user_namespace_of_their_own_and_roots_do_not(
+    fake: Callable[..., EnrootSandbox], tmp_path: Path
+) -> None:
+    sandbox = fake()
+    target = str(tmp_path / "agent-file")  # the fake runs commands on this machine
+
+    async def scenario() -> None:
+        async with sandbox:
+            await sandbox.exec("echo as-agent", user="agent")
+            await sandbox.write_file(target, "x", user="agent")
+            await sandbox.exec("echo as-root")
+
+    asyncio.run(scenario())
+
+    def after_wrapper(needle: str) -> list[str]:
+        (call,) = [entry for entry in _calls("nsenter") if any(needle in item for item in entry["argv"])]
+        argv = call["argv"]
+        return argv[argv.index("--preserve-credentials") + 5 :]  # type: ignore[union-attr,no-any-return]
+
+    assert after_wrapper("echo as-agent")[: len(AGENT_PREFIX)] == list(AGENT_PREFIX)
+    assert after_wrapper(target)[: len(AGENT_PREFIX)] == list(AGENT_PREFIX)
+    assert after_wrapper("echo as-root")[0] == "timeout"
+    assert AGENT_PREFIX == ("unshare", "--user", "--map-user=1000", "--map-group=1000")
+
+
+@pytest.mark.functional
+@pytest.mark.parametrize(
+    "behaviour", [{"agent_uid_exit": 1, "agent_uid": "unshare: unshare failed"}, {"agent_uid": "0"}]
+)
+def test_a_host_that_cannot_run_the_agent_in_its_own_user_namespace_fails_the_start(
+    fake: Callable[..., EnrootSandbox], behaviour: dict[str, object]
+) -> None:
+    sandbox = fake()
+    _behave(behaviour)
+
+    async def scenario() -> None:
+        async with sandbox:
+            pass
+
+    with pytest.raises(SandboxError, match=f"cannot run as uid {AGENT_UID} in a user namespace"):
+        asyncio.run(scenario())
+    assert not sandbox.directory.exists()
+
+
+@pytest.mark.functional
+def test_stop_agent_tells_the_script_which_process_is_the_egress_forwarder(
+    fake: Callable[..., EnrootSandbox],
+) -> None:
+    sandbox = fake()
+
+    async def scenario() -> None:
+        async with sandbox:
+            await sandbox.stop_agent()
+            sandbox._forwarder_process = ("12", "345")
+            await sandbox.stop_agent()
+
+    asyncio.run(scenario())
+    scripts = [
+        item for entry in _calls("nsenter") for item in entry["argv"] if "kill -KILL" in item  # type: ignore[union-attr]
+    ]
+    assert [script.splitlines()[0] for script in scripts] == ["fwd_pid= fwd_start=", "fwd_pid=12 fwd_start=345"]
 
 
 @pytest.mark.functional
@@ -545,7 +614,7 @@ def test_stop_agent_kills_every_process_but_init_and_nothing_outside(short_dir: 
 
     try:
         killed, left = asyncio.run(scenario())
-        assert killed >= 2
+        assert killed == 2
         # The init reaps nothing while it waits, so a killed orphan stays a zombie (Z) until the container goes.
         running = [line for line in left.splitlines() if line.split()[3] != "Z"]
         assert not any("(sleep)" in line for line in running), left
@@ -554,6 +623,70 @@ def test_stop_agent_kills_every_process_but_init_and_nothing_outside(short_dir: 
     finally:
         outside.kill()
         outside.wait()
+
+
+@pytest.mark.integration
+def test_stop_agent_counts_the_agents_processes_not_the_egress_forwarder(short_dir: Path) -> None:
+    sandbox = _real(short_dir, egress=UnixEgress("127.0.0.1", 9))
+    stat = 'for d in /proc/[0-9]*; do read -r line < "$d/stat" && echo "$line"; done'
+
+    async def scenario() -> tuple[int, str, str, tuple[str, str] | None, str]:
+        async with sandbox:
+            quiet = "< /dev/null > /dev/null 2>&1"
+            await sandbox.exec(f"setsid sleep 300 {quiet} & sleep 300 {quiet} &", user="agent")
+            _, before, _ = await sandbox.exec(stat)
+            recorded = sandbox._forwarder_process
+            # socat's comm has no space, so field 22 of its stat line is its start time.
+            _, start, _ = await sandbox.exec(f"cut -d' ' -f22 /proc/{recorded[0] if recorded else 0}/stat")
+            killed = await sandbox.stop_agent()
+            _, after, _ = await sandbox.exec(stat)
+            return killed, before, after, recorded, start.strip()
+
+    killed, before, after, recorded, start = asyncio.run(scenario())
+    assert "(socat)" in before
+    assert recorded is not None and recorded[1] == start and int(start) > 0, (recorded, start)
+    assert killed == 2, before
+    # The forwarder is killed with the rest; only its zombie (Z) may be left.
+    assert not [line for line in after.splitlines() if "(socat)" in line and line.split()[2] != "Z"], after
+
+
+@pytest.mark.integration
+def test_a_process_on_the_forwarders_pid_that_started_later_is_counted(short_dir: Path) -> None:
+    # As one would be after the agent killed the forwarder and the pid came round again.
+    sandbox = _real(short_dir, egress=UnixEgress("127.0.0.1", 9))
+
+    async def scenario() -> int:
+        async with sandbox:
+            assert sandbox._forwarder_process is not None
+            sandbox._forwarder_process = (sandbox._forwarder_process[0], "1")
+            return await sandbox.stop_agent()
+
+    assert asyncio.run(scenario()) == 1
+
+
+@pytest.mark.integration
+def test_the_agent_is_not_root_and_cannot_undo_the_sandboxs_mounts(short_dir: Path) -> None:
+    sandbox = _real(short_dir, tmpfs=[Tmpfs("/tmp", 2**20, 0o1777)])
+    attempts = (
+        "id -u; umount /dev/log && echo UNMOUNTED; mount -o remount,rw / && echo REMOUNTED;"
+        " ip link set lo down && echo LO_DOWN; unshare --user --map-root-user umount /dev/log && echo NESTED_UNMOUNT;"
+        " echo hi > /tmp/by-agent; sleep 300 < /dev/null > /dev/null 2>&1 &"
+    )
+
+    async def scenario() -> tuple[str, str]:
+        async with sandbox:
+            _, agent, _ = await sandbox.exec(attempts, user="agent")
+            _, root, _ = await sandbox.exec(
+                "stat -c '%u %F' /tmp/by-agent; stat -c %F /dev/log; ip -o link show lo | grep -c UP; id -u"
+            )
+            await sandbox.stop_agent()
+            return agent, root
+
+    agent, root = asyncio.run(scenario())
+    assert agent.split()[0] == str(AGENT_UID)
+    assert not {"UNMOUNTED", "REMOUNTED", "LO_DOWN", "NESTED_UNMOUNT"} & set(agent.split()), agent
+    # Root in the container (the caller) owns what the agent wrote; /dev/log is still /dev/null; lo is still up.
+    assert root.splitlines() == ["0 regular file", "character special file", "1", "0"], root
 
 
 @pytest.mark.integration
