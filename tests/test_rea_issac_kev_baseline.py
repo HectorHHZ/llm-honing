@@ -16,7 +16,9 @@ from honing.backends.rea_issac.harness import parse_harness, seed_harness
 from honing.backends.rea_issac.model import make_request
 from honing.backends.rea_issac.scenarios import ReaIssacScenario
 from honing.backends.rea_issac_agent import checkpoint as checkpoint_module
+from honing.backends.rea_issac_agent import match as agent_match_module
 from honing.backends.rea_issac_agent import model_preflight as preflight_module
+from honing.backends.rea_issac_agent import model_server as model_server_module
 from honing.backends.rea_issac_agent.ascii_observation_ablation import (
     BOSS_FOOTPRINT,
     COMBINED,
@@ -104,9 +106,7 @@ def test_full_detail_and_boss_footprint_are_independent_input_changes() -> None:
 def test_two_map_input_keeps_floor_and_full_room_detail() -> None:
     scenario = ReaIssacScenario(74, 1800, 3)
     observation = Engine(scenario.seed, scenario.max_ticks).observe()
-    observation["room"]["enemies"] = [
-        {"id": "enemy", "kind": "chaser", "x": 400, "y": 200, "radius": 13, "health": 8}
-    ]
+    observation["room"]["enemies"] = [{"id": "enemy", "kind": "chaser", "x": 400, "y": 200, "radius": 13, "health": 8}]
     request = make_request(observation, scenario, parse_harness(seed_harness(HARNESS)), [])
     rendered = render_ablation_request(request, observation, None, TWO_MAP)
     essential = rendered["parts"]["essential"][0]
@@ -240,9 +240,58 @@ def test_checkpoint_manifest_is_portable_and_rejects_changed_files(
     manifest = json.loads(manifest_path.read_text())
     assert manifest["path"] == str(checkpoint_dir.resolve())
     assert manifest["weightsSha256"] == checkpoint_module.weights_checksum(checkpoint_dir)
+    assert (
+        checkpoint_module.verify_serving_manifest(manifest_path)["adapter_config_sha256"]
+        == files["adapter_config.json"]
+    )
+    (checkpoint_dir / "adapter_config.json").write_bytes(b"changed")
+    with pytest.raises(ValueError, match=r"adapter_config\.json"):
+        checkpoint_module.verify_serving_manifest(manifest_path)
+    (checkpoint_dir / "adapter_config.json").write_bytes(b"adapter_config.json")
     (checkpoint_dir / "head.pt").write_bytes(b"changed")
     with pytest.raises(ValueError, match="wrong SHA-256"):
         checkpoint_module.verify_checkpoint(checkpoint_dir)
+
+
+@pytest.mark.unit
+def test_model_server_verifies_checkpoint_before_loading(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from honing.backends.jev import server as jev_server
+
+    events: list[object] = []
+    manifest = tmp_path / "checkpoint.local.json"
+    monkeypatch.setattr(model_server_module, "verify_serving_manifest", lambda path: events.append(path) or {})
+    monkeypatch.setattr(jev_server, "main", lambda argv: events.append(argv))
+    model_server_module.main(
+        [
+            "--checkpoint-manifest",
+            str(manifest),
+            "--pins",
+            "pins.json",
+            "--kev-source",
+            "kev",
+            "--gpu",
+            "2",
+        ]
+    )
+    assert events[0] == manifest
+    assert events[1][:4] == ["--family", "kev", "--model", "kev-4b"]
+
+
+@pytest.mark.unit
+def test_episode_check_rejects_changed_adapter_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    checkpoint_dir = tmp_path / "checkpoint"
+    checkpoint_dir.mkdir()
+    (checkpoint_dir / "adapter_config.json").write_bytes(b"changed")
+    expected = hashlib.sha256(b"original").hexdigest()
+    monkeypatch.setattr(agent_match_module, "FILES", {"adapter_config.json": expected})
+    monkeypatch.setattr(agent_match_module, "REVISION", "test")
+
+    class Service:
+        def health(self) -> dict[str, Any]:
+            return {"metadata": {"revision": "test", "weightsSha256": "test", "path": str(checkpoint_dir)}}
+
+    with pytest.raises(ValueError, match=r"adapter_config\.json changed"):
+        agent_match_module._checked_health(Service(), "test")
 
 
 @pytest.mark.unit
@@ -296,8 +345,10 @@ def test_preflight_accepts_an_explicit_candidate_revision(tmp_path: Path, monkey
 @pytest.mark.integration
 def test_proxy_records_and_audits_a_complete_game(tmp_path: Path) -> None:
     class Handler(BaseHTTPRequestHandler):
+        revision = "test"
+
         def do_GET(self) -> None:
-            self.send_json({"ready": True, "metadata": {"revision": "test", "weightsSha256": "test"}})
+            self.send_json({"ready": True, "metadata": {"revision": self.revision, "weightsSha256": self.revision}})
 
         def do_POST(self) -> None:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -347,6 +398,15 @@ def test_proxy_records_and_audits_a_complete_game(tmp_path: Path) -> None:
         )
         assert result["tick"] == 12
         assert audit_agent_run(run_dir)["verified"]
+        Handler.revision = "changed"
+        with pytest.raises(ValueError, match="expected Kev checkpoint"):
+            run_agent_match(
+                ReaIssacScenario(9003, 12, 3),
+                tmp_path / "second-game",
+                seed_harness(HARNESS),
+                decision_server=f"http://127.0.0.1:{server.server_port}",
+                policy_checksum="test",
+            )
     finally:
         server.shutdown()
         server.server_close()

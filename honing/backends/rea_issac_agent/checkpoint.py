@@ -49,6 +49,19 @@ def write_manifest(checkpoint_dir: Path, manifest_out: Path) -> None:
     manifest_out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
+def verify_serving_manifest(manifest_path: Path) -> dict[str, str]:
+    """Check the on-disk checkpoint immediately before the model server loads it."""
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get("revision") != REVISION or manifest.get("weightsSha256") != REVISION:
+        raise ValueError("serving manifest does not name the selected Kev baseline")
+    checkpoint_dir = Path(manifest["path"])
+    verify_checkpoint(checkpoint_dir)
+    return {
+        "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+        "adapter_config_sha256": FILES["adapter_config.json"],
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint-dir", type=Path, required=True)

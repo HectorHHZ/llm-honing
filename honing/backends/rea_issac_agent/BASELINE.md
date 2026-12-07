@@ -1,4 +1,4 @@
-# REA-Issac clean agent baseline for #184 (draft)
+# REA-Issac clean agent baseline for #184
 
 This PR packages the current **single Kev-4B agent** as the clean agent to use
 before constructing #184's harness, weights, and controller faults. It does not
@@ -25,7 +25,8 @@ data, which is not yet publicly released.
 - Controller: the model chooses movement, shooting, and bomb input every three
   ticks during combat. The controller executes these combat choices exactly.
   In a cleared room the model chooses an open door once, and code follows
-  that selected door until entry. It cannot choose a different door.
+  that selected door until entry. It cannot choose a different door. Code may
+  collect available loot after combat, before following the chosen door.
 - Task: defeat the Warden, 1,800-tick limit, three ticks per model combat
   decision. The server pauses game time during inference.
 
@@ -74,12 +75,18 @@ original comparison used an RTX A6000 with BF16. A related training run used
 about 18.1 GiB; the exact minimum inference memory has not been measured.
 
 ```sh
-"$KEV_PYTHON" -m honing.backends.jev.server \
-  --family kev --model kev-4b --dtype bf16 \
+"$KEV_PYTHON" -m honing.backends.rea_issac_agent.model_server \
+  --dtype bf16 \
   --pins integrations/ra2/pins.json --kev-source "$KEV_SOURCE_DIR" \
   --checkpoint-manifest work/rea-issac-kev-baseline/checkpoint.local.json \
   --gpu "$GPU_ID" --port 8000
 ```
+
+This agent-specific launcher rechecks all six checkpoint files immediately
+before Kev loads them, including `adapter_config.json`. Each game checks the
+service's revision and weight checksum before and after play, checks the
+reported checkpoint path's adapter config, and records service metadata and
+the config hash in `agent.json` for offline audit.
 
 In another terminal, with the same checkout and Python environment:
 
@@ -96,15 +103,28 @@ audit, and writes `summary.json`. Use a fresh output directory for each run.
 Exact floating-point state hashes were reproduced on the original Linux
 host; cross-platform bit-for-bit hashes are not established.
 
+An optional two-map input is available by adding
+`--observation-profile ascii-v6-two-map-boss-footprint` to the preflight
+command. It keeps the floor map, replaces the other two maps with one full-room
+detail map, and draws Warden with the existing `B` symbol over 3×3 cells.
+The default remains `ascii-v6` (three maps, single-cell Warden). Both inputs
+use the same checkpoint, combat actions, harness, and game API.
+
+The two-map pilot with the selected checkpoint completed seeds 75–82: five
+Warden wins, two losses, and one tick-limit run. All eight passed native replay
+and agent audit. There is no same-seed three-map control for these eight games,
+so this pilot does not establish that two maps improve the baseline. The
+recordings remain in experiment storage and are not included in this PR.
+
 ## Observed pilot result
 
-The selected checkpoint was compared with its parent spacing checkpoint on
+The original `5f96de02` agent was compared with its parent spacing checkpoint on
 eight untouched seeds (67–74) using the same harness and controller. Seeds
 71–74 were collected as a separate post-hoc replication. The source games
 and full audit remain in experiment storage; recordings are intentionally
 excluded from this PR. All eight selected-checkpoint games passed native
 replay and combat selected/executed-action identity on the Linux host. The
-agent code in this PR was additionally checked against their saved decisions:
+agent code at that commit was additionally checked against their saved decisions:
 **1,654/1,654** executed actions and **1,105/1,105** model request wires
 matched, including **1,078/1,078** unchanged combat actions.
 

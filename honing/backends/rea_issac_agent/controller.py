@@ -20,8 +20,7 @@ def _collect_loot(observation: dict[str, Any]) -> dict[str, Any] | None:
     pickups = [
         item
         for item in observation["room"].get("pickups", [])
-        if (item["kind"] != "heart" or player["health"] < player["max_health"])
-        and item.get("price", 0) == 0
+        if (item["kind"] != "heart" or player["health"] < player["max_health"]) and item.get("price", 0) == 0
     ]
     if not pickups:
         return None
@@ -32,8 +31,10 @@ def _collect_loot(observation: dict[str, Any]) -> dict[str, Any] | None:
 
     def walkable(col: int, row: int) -> bool:
         x, y = 5 + 10 * col, 5 + 10 * row
-        return col in cols and row in rows and not any(
-            overlaps(x, y, radius, rock) for rock in observation["room"]["rocks"]
+        return (
+            col in cols
+            and row in rows
+            and not any(overlaps(x, y, radius, rock) for rock in observation["room"]["rocks"])
         )
 
     for target in sorted(pickups, key=lambda item: math.hypot(item["x"] - player["x"], item["y"] - player["y"])):
