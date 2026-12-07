@@ -14,15 +14,26 @@ from urllib.parse import parse_qs, urlsplit
 
 from integrations.overcooked.decisions import DecisionClient, make_request
 from integrations.overcooked.engine import ACTIONS, LAYOUTS, ROOT, Engine, Scenario, canonical
+from integrations.overcooked.model_pair import PairRecorder, choose_actions
 from integrations.overcooked.policy import joint_baseline
 from integrations.overcooked.recording import Recorder, new_run, replay
 
 
 class Application:
-    def __init__(self, scenario: Scenario, decision_server: str | None = None, replay_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        scenario: Scenario,
+        decision_server: str | None = None,
+        replay_dir: Path | None = None,
+        *,
+        partner_decision_server: str | None = None,
+    ) -> None:
         self.lock = threading.RLock()
         self.busy = False
         self.client = DecisionClient(decision_server) if decision_server else None
+        if partner_decision_server and (self.client is None or replay_dir):
+            raise ValueError("paired play requires a primary decision server and a live kitchen")
+        self.partner_client = DecisionClient(partner_decision_server) if partner_decision_server else None
         self.replay_data = replay(replay_dir) if replay_dir else None
         if self.replay_data:
             scenario = Scenario(**self.replay_data["manifest"]["scenario"])
@@ -31,10 +42,15 @@ class Application:
         self.index = 0
         self.recorder: Recorder | None = None
         if not self.replay_data:
-            self.recorder = Recorder(self.engine, new_run("live"), {"controller": "human", "kind": "interactive"})
+            self.recorder = self.live_recorder()
         self.frame = self.replay_data["frames"][0] if self.replay_data else self.engine.observe()
         self.picture = self.engine.png(self.frame)
         self.pictures = {self.frame["frame_hash"]: self.picture}
+
+    def live_recorder(self) -> Recorder:
+        controller = "actions" if self.partner_client else "human"
+        recorder = PairRecorder if self.partner_client else Recorder
+        return recorder(self.engine, new_run("live"), {"controller": controller, "kind": "interactive"})
 
     def refresh_picture(self) -> None:
         self.picture = self.engine.png(self.frame)
@@ -83,17 +99,22 @@ class Application:
             self.busy = True
             before = self.frame
             scenario = self.engine.scenario
-            actions = joint_baseline(before, scenario.controlled_player, scenario.partner)
         try:
             # The HTTP wait occurs outside the state lock; observers can still read the frozen frame.
             request, response = None, None
-            if mode == "model":
-                request = make_request(before, scenario.controlled_player, history=self.history[-4:])
-                response = self.client.decide(request)
-                action = response["answers"]["action"]["choice"]
-            elif mode == "baseline":
+            calls: list[dict[str, Any]] = []
+            if mode == "model" and self.partner_client:
+                actions = choose_actions((self.client, self.partner_client), before, self.history, calls=calls)
                 action = actions[scenario.controlled_player]
-            actions[scenario.controlled_player] = action
+            else:
+                actions = joint_baseline(before, scenario.controlled_player, scenario.partner)
+                if mode == "model":
+                    request = make_request(before, scenario.controlled_player, history=self.history[-4:])
+                    response = self.client.decide(request)
+                    action = response["answers"]["action"]["choice"]
+                elif mode == "baseline":
+                    action = actions[scenario.controlled_player]
+                actions[scenario.controlled_player] = action
             with self.lock:
                 self.frame = self.engine.step(actions)
                 self.recorder.append(
@@ -110,6 +131,8 @@ class Application:
                         "chosen": action,
                     },
                 )
+                if calls:
+                    self.recorder.append_calls(calls)
                 self.history.append({"actions": actions, "reward": self.frame["reward"]})
                 self.refresh_picture()
                 if self.frame["status"] != "running":
@@ -132,7 +155,7 @@ class Application:
             self.recorder.finish()
             self.engine.close()
             self.engine = Engine(scenario)
-            self.recorder = Recorder(self.engine, new_run("live"), {"controller": "human", "kind": "interactive"})
+            self.recorder = self.live_recorder()
             self.history.clear()
             self.frame = self.engine.observe()
             self.refresh_picture()
@@ -146,6 +169,13 @@ class Application:
 
 
 def make_server(app: Application, port: int = 4185, *, html: bytes | None = None) -> ThreadingHTTPServer:
+    if html is None and app.partner_client:
+        html = (
+            (ROOT / "web/index.html")
+            .read_bytes()
+            .replace(b'<option value="model">Decision model', b'<option value="model" data-pair>Models (both chefs)')
+        )
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, _format: str, *_args: object) -> None:
             pass
@@ -224,6 +254,7 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=400)
     parser.add_argument("--old-dynamics", action="store_true")
     parser.add_argument("--decision-server")
+    parser.add_argument("--partner-decision-server", help="Chef 1 endpoint for paired model play")
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--open", action="store_true")
     args = parser.parse_args()
@@ -231,6 +262,7 @@ def main() -> None:
         Scenario(layout=args.layout, max_steps=args.max_steps, old_dynamics=args.old_dynamics),
         args.decision_server,
         args.replay,
+        partner_decision_server=args.partner_decision_server,
     )
     server = make_server(app, args.port)
     print(f"Overcooked GUI: http://127.0.0.1:{server.server_port}/", flush=True)

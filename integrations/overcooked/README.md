@@ -43,7 +43,7 @@ The first post-training objective is:
 > control chef 0 from the map and current state to maximize team score over
 > 400 native ticks?
 
-Only chef 0 is model-controlled. Chef 1 is an independent, fixed rule teammate.
+In this evaluation, the model controls chef 0 and a fixed rule policy controls chef 1.
 One game step applies **both chefs' actions together**. Inference consumes no
 game ticks. Use manual cooking (`old_dynamics=false`) and compare candidates
 under the same teammate, budget, layout and rules. Report raw team scores and
@@ -265,6 +265,58 @@ Connect an existing compatible decision server:
 .\integrations\overcooked\run.ps1 -Mode play -DecisionServer 'http://127.0.0.1:8803' -Open
 .\integrations\overcooked\run.ps1 -Mode model -DecisionServer 'http://127.0.0.1:8803'
 ```
+
+### Two model-controlled chefs
+
+Pass both endpoints to play a model pair. `-DecisionServer` always controls chef 0
+and `-PartnerDecisionServer` always controls chef 1. Use the same URL twice to
+share weights, or point each seat at a different model.
+
+```powershell
+# Both chefs use the same model in a recorded match.
+.\integrations\overcooked\run.ps1 -Mode model -DecisionServer http://127.0.0.1:8803 -PartnerDecisionServer http://127.0.0.1:8803
+# Two different models in the GUI. Select "Models (both chefs)" and press Start.
+.\integrations\overcooked\run.ps1 -Mode play -DecisionServer http://127.0.0.1:8803 -PartnerDecisionServer http://127.0.0.1:8804 -Open
+```
+
+Each tick sends two independent, stateless decision requests. Both describe the
+same kitchen and up to four completed joint actions and rewards. Each request
+identifies its own chef. The engine applies the actions together once both replies
+pass validation. A failed call leaves that tick unplayed. Use endpoints that
+handle each request independently. The GUI seat and rule-teammate selectors
+apply to human and baseline play when both endpoints are configured.
+
+Paired CLI runs and GUI exports include `model-calls.jsonl` once both models
+have played a tick. Each played model tick contributes two rows in chef order.
+Each row contains the full `request` and validated `reply`. For example, the
+request ID `overcooked-p1-t3-<hash>` identifies chef 1, tick 3 and the
+pre-action frame. The reply includes the chosen action and its distribution.
+Human and baseline ticks contribute no model calls. The native replay verifies
+the executed joint actions, kitchen states and score from the usual match files.
+
+#### Opening-role pilot
+
+Both seats used the same Overcooked SFT NanoJev checkpoint (`train-0ed02277a1fe`,
+weight SHA-256 `b67988c346f8816be40bb9f1e6e1a2d310220ccc161c6867759d23cf847d72da`).
+Each condition ran once on `cramped_room`, `asymmetric_advantages` and
+`coordination_ring`, for 48 ticks per kitchen on an RTX 5060 Laptop GPU. Each
+chef took its highest-probability action. Matched kitchens started in the same state.
+
+| Additional role instruction at tick 0 only | Individual STAY choices (of 288) | Ticks both waited (of 144) | Tiles moved | Soups served | Team score |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default game instructions only | 242 | 120 | 0 | 0 | 0 |
+| Chef 0 supplies and cooks, chef 1 plates and serves | 242 | 120 | 0 | 0 | 0 |
+| Chef 0 supplies and delivers, chef 1 cooks, plates and clears the delivery route | 246 | 122 | 0 | 0 | 0 |
+
+The first role assignment reproduced the control action sequence on every map.
+The second changed the opening on `coordination_ring` from two INTERACT actions
+to two STAY actions. Neither chef moved. On `asymmetric_advantages` the two
+seats cannot reach a common counter for the requested handoff. All nine games
+passed native replay, and the pilot audited all 864 requests and replies.
+The role text appeared only on each chef's first request. These results cover
+three starting states and this checkpoint's greedy action selection.
+
+### Model server setup
 
 `model.ps1 -Mode inspect` checks an existing WSL NanoJev cache; `-Mode serve`
 uses Honing's shared loader/server and `integrations/ra2/pins.json`.
