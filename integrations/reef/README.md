@@ -48,7 +48,8 @@ REEF_TOKEN=reef-local HONING_REEF_SPOOL=.reef/honing-spool \
    step per decision, in play order, with the record's `honing` payload, its
    id and the policy's choice under `extra.honing`. The score is the reward in
    `extra.reef`, and the task is the group. A report of another format or
-   with no score trains nothing.
+   with no score trains nothing. A label record (#259) never enters the stage:
+   Reef keeps it for Honing to read, and it trains nothing either.
 3. `DecisionJobData` puts the samples into job data unchanged.
 4. The spool backend writes `<spool-dir>/<job id>.json` durably and keeps the
    job running. Honing's `ReefDataProvider` (`honing/backends/reef/provider.py`)

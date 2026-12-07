@@ -235,6 +235,31 @@ def test_the_recipe_refuses_a_report_with_no_task_at_admission(reef: Reef) -> No
     assert refused.value.code == 400
 
 
+def test_labels_are_kept_for_reading_and_never_train(reef: Reef) -> None:
+    """A label (#259, point 5) is a record of its own: Reef keeps each revision, consumed or not, and none trains."""
+    from reef_client import ReefClient
+
+    from honing.backends.reef.labels import Label
+    from honing.backends.reef.labelstore import append_label, read_labels
+    from honing.harness.diagnosis import Diagnosis
+
+    reef.call("POST", "/reef/scenarios", {"name": SCENARIO}, scenario=False)
+    log = FIXTURES[0]
+    client = ReefClient(f"http://127.0.0.1:{reef.port}", token=TOKEN)
+    diagnosis = Diagnosis(episode_id=tags(log)["episode"], cause="weights", confidence=0.7, explanation="fired early")
+    first = Label.from_diagnosis(diagnosis, source="system2", producer="test diagnoser", split="train")
+    assert append_label(client, SCENARIO, first) == first
+    push_episode(reef, log, tags(log))
+    second = append_label(client, SCENARIO, replace(first, body={**first.body, "cause": "harness"}))
+
+    wait(lambda: len(reef.spooled()) == 1, 60, "no job data was spooled")
+    time.sleep(5)
+    (job,) = reef.spooled()
+    assert [sample["trajectory"]["extra"]["honing"]["episode"] for sample in job["samples"]] == [log.parent.name]
+    assert read_labels(client, SCENARIO, first.target, "diagnosis", "system2") == [first, second]
+    assert second.revision == 2
+
+
 def test_runs_imported_with_reef_client_train_as_decisions_from_log(reef: Reef, tmp_path: Path) -> None:
     """``scripts/reef/import_tank_runs.py``: runs played before recording reach the provider unchanged."""
     from honing.backends.reef import ReefDataProvider

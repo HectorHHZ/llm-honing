@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Self
 
-from reef.core.records_types import AgentRecord
+from reef.core.records_types import AgentRecord, RequestType
 from reef.samples import Record2Sample, ReportContext, ReportSamples, SkippedReport
 from reef.samples.context import PipelineContext
 from reef.train.sample2job import Sample2Job, Sample2JobSettings
@@ -18,6 +18,7 @@ from reef.train.types import JobData, Sample, TrajectorySample
 
 DECISION_FORMAT = "honing-decision"
 EPISODE_FORMAT = "honing-episode"
+LABEL_FORMAT = "honing-label"
 FORMAT_VERSION = 1
 #: The ATIF version of Reef's own trajectories at bc8c150 (reef/core/trajectories.py).
 ATIF_VERSION = "ATIF-v1.7"
@@ -48,6 +49,18 @@ class DecisionEpisodeSamples(ReportSamples):
     #: artifact, and Honing keeps a batch to one release itself (``batch_from_one_release``, by the release tag
     #: or, from runners that know only the weights they served, by the policy checksum tag).
     goes_stale = False
+
+    def push(self, record: AgentRecord) -> None:
+        # A label (#259, honing/backends/reef/labels.py) is an inference record that no report references. Reef keeps
+        # it for Honing to read, and this stage never holds it, so its memory does not grow with labels.
+        body = record.payload.get("honing")
+        if (
+            record.request_type is RequestType.INFERENCE
+            and isinstance(body, Mapping)
+            and body.get("format") == LABEL_FORMAT
+        ):
+            return
+        super().push(record)
 
     def make_sample(self, context: ReportContext) -> Sample | SkippedReport:
         report = context.report.payload
