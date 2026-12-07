@@ -278,15 +278,17 @@ jobs:
           HONING_REQUIRE_SLIME: "1"
         run: |
           docker version
-          PYTHONPATH="$RUNNER_TEMP/slime" python -m pytest -m "not gpu" -rs tests/test_slime_sandbox.py tests/test_docker_grading.py tests/contracts
+          PYTHONPATH="$RUNNER_TEMP/slime" python -m pytest -m "not gpu" -rs tests/test_slime_sandbox.py tests/test_docker_grading.py \
+            tests/test_docker_egress.py tests/contracts
           test -z "$(docker ps --all --quiet --filter label=honing.sandbox=1)"
+          test -z "$(docker network ls --quiet --filter label=honing.sandbox=1)"
 
   test-agent-worker:
     # The slime agent worker end to end: slime's real adapter and harness, in the environment
     # scripts/setup-slime-agent-env.sh builds (CPU torch and a full slime checkout at the pin), against a
     # fake model and a fake CLI in a real container. HONING_REQUIRE_* turns any skip into a failure.
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -302,13 +304,32 @@ jobs:
           python -m pip install -e ".[dev]" uv==0.11.24
       - name: Build the slime agent environment
         run: scripts/setup-slime-agent-env.sh "$RUNNER_TEMP/slime-agent"
+      # The real Claude Code CLI's image (integrations/claude-code/Dockerfile), saved by the hash of its Dockerfile,
+      # which pins Node and the CLI, so npm's registry is fetched only when the pins change.
+      - name: Restore the Claude Code image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/claude-code-image
+          key: claude-code-image-${{ hashFiles('integrations/claude-code/Dockerfile') }}
+      - name: Build or load the Claude Code image
+        run: |
+          if [ -f "$RUNNER_TEMP/claude-code-image/image.tar" ]; then
+            docker load --input "$RUNNER_TEMP/claude-code-image/image.tar"
+          else
+            docker build --tag honing-claude-code:dev integrations/claude-code
+            mkdir -p "$RUNNER_TEMP/claude-code-image"
+            docker save --output "$RUNNER_TEMP/claude-code-image/image.tar" honing-claude-code:dev
+          fi
       - name: Test
         env:
           HONING_REQUIRE_DOCKER: "1"
           HONING_REQUIRE_SLIME_AGENT: "1"
+          HONING_REQUIRE_CLAUDE_CODE_IMAGE: "1"
         run: |
-          HONING_SLIME_AGENT_ENV="$RUNNER_TEMP/slime-agent" python -m pytest -m "not gpu" -rs tests/test_slime_agent_worker.py
+          HONING_SLIME_AGENT_ENV="$RUNNER_TEMP/slime-agent" python -m pytest -m "not gpu" -rs tests/test_slime_agent_worker.py \
+            tests/test_docker_egress.py::test_the_real_cli_image_runs_with_no_network_and_a_read_only_root
           test -z "$(docker ps --all --quiet --filter label=honing.sandbox=1)"
+          test -z "$(docker network ls --quiet --filter label=honing.sandbox=1)"
 
   ra2-integration:
     runs-on: ubuntu-latest

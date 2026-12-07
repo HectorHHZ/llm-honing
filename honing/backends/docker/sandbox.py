@@ -13,21 +13,25 @@ image with the Honing source on ``PYTHONPATH``, like :mod:`~honing.backends.slim
 
 The image needs bash, coreutils (``timeout``), ``useradd`` and git for
 ``ensure_agent_user``, and tar for ``install_node22``; ``sandbox.Dockerfile`` next to
-this module is the smallest one. The agent reaches the host as ``host.docker.internal``
-(``host-gateway``: the bridge gateway on Linux, the Mac's loopback under colima and
-Docker Desktop), so an adapter on the host is at ``http://host.docker.internal:<port>``.
-On Linux it must listen on the bridge gateway's address, not only on 127.0.0.1.
+this module is the smallest one. With the default network the agent reaches the host as
+``host.docker.internal`` (``host-gateway``: the bridge gateway on Linux, the Mac's
+loopback under colima and Docker Desktop), so an adapter on the host is at
+``http://host.docker.internal:<port>``. On Linux it must listen on the bridge gateway's
+address, not only on 127.0.0.1.
 
 The container keeps four Linux capabilities, the ones root's work for the agent needs
 (``_CAPABILITIES``), and no process in it can gain more (``no-new-privileges``).
-What the container does not limit: outbound network and disk use. The default
-``bridge`` network reaches the internet and the host's network, and on a Mac that
-includes the Mac's loopback: ``host-gateway`` lands there, so anything listening on
-127.0.0.1 is reachable (``test_the_container_reaches_a_server_on_the_host`` binds
-there). With ``bypassPermissions`` the agent can reach any local service, an SSH tunnel
-to an SGLang engine for one, whose ``/update_weights_from_disk`` and ``/abort_request``
-take no key in 0.5.21 when it starts without one. Restricting egress is #152, limiting
-disk is #164.
+The defaults do not limit outbound network or disk use. The default ``bridge`` network
+reaches the internet and the host's network, and on a Mac that includes the Mac's
+loopback: ``host-gateway`` lands there, so anything listening on 127.0.0.1 is reachable
+(``test_the_container_reaches_a_server_on_the_host`` binds there), an SSH tunnel to an
+SGLang engine for one, whose ``/update_weights_from_disk`` and ``/abort_request`` take no
+key in 0.5.21 when it starts without one. So the slime agent worker puts each agent's
+sandbox on an :class:`~honing.backends.docker.egress.EgressRoute`, whose only way out is
+the adapter, and gives it a read-only root (``read_only_root``) with size-capped tmpfs
+mounts (:class:`Tmpfs`) as the only writable paths: ``--storage-opt size=`` is silently
+ignored on colima's overlayfs, so it cannot cap the writable layer there. ``environment``
+sets variables for every process in the container, git's system config path for one.
 
 Grading (:mod:`~honing.backends.docker.grading`) uses the same container with the
 options an agent's does not need: ``network="none"``, a read-only root filesystem,
@@ -46,7 +50,7 @@ import re
 import tempfile
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -169,25 +173,31 @@ class ContainerLimits:
 
 @dataclass(frozen=True)
 class Tmpfs:
-    """A tmpfs mount: its path in the container, its size cap, and its mode.
+    """A tmpfs mount: its path in the container, its size cap, its mode, and optionally its file cap.
 
     Its pages count against the container's memory limit, so a sandbox refuses
-    mounts whose sizes add up to the limit or more.
+    mounts whose sizes add up to the limit or more. ``inodes`` caps how many files
+    and directories it holds (``nr_inodes``); empty files take no pages, so without
+    it only the kernel's default caps them. A create past either cap fails with ENOSPC.
     """
 
     path: str
     size_bytes: int
     mode: int = 0o755
+    inodes: int | None = None
 
     def __post_init__(self) -> None:
         if not self.path.startswith("/") or "," in self.path or ":" in self.path:
             raise ValueError(f"a tmpfs path must be absolute, without ',' or ':': {self.path!r}")
         if self.size_bytes <= 0 or not 0 <= self.mode <= 0o7777:
             raise ValueError(f"a tmpfs needs a positive size and a mode in 0..0o7777: {self}")
+        if self.inodes is not None and self.inodes <= 0:
+            raise ValueError(f"a tmpfs's inode cap must be positive: {self}")
 
     def argument(self) -> str:
         """``--tmpfs``'s value. Docker mounts a tmpfs ``noexec`` unless told ``exec``."""
-        return f"{self.path}:rw,exec,nosuid,nodev,size={self.size_bytes},mode={self.mode:04o}"
+        inodes = "" if self.inodes is None else f",nr_inodes={self.inodes}"
+        return f"{self.path}:rw,exec,nosuid,nodev,size={self.size_bytes}{inodes},mode={self.mode:04o}"
 
 
 @dataclass(frozen=True)
@@ -393,6 +403,7 @@ class LocalContainerSandbox:
         read_only_root: bool = False,
         tmpfs: Sequence[Tmpfs] = (),
         capabilities: Sequence[str] = _CAPABILITIES,
+        environment: Mapping[str, str] | None = None,
     ) -> None:
         if lifetime_seconds <= 0:
             raise ValueError(f"lifetime_seconds must be positive, not {lifetime_seconds}")
@@ -406,6 +417,11 @@ class LocalContainerSandbox:
         self.read_only_root = read_only_root
         self.tmpfs = tuple(tmpfs)
         self.capabilities = tuple(capabilities)
+        # Set for every process in the container, in the create command's arguments: not for secrets.
+        self.environment = dict(environment or {})
+        for name, value in self.environment.items():
+            if not _ENV_NAME.fullmatch(name) or "\0" in value:
+                raise ValueError(f"not an environment variable: {name!r}={value!r}")
         self.network = network
         self.host_alias = host_alias
         self.host_address = host_address
@@ -443,6 +459,7 @@ class LocalContainerSandbox:
             # A container with no network has no host to reach.
             *(() if self.network == "none" else ("--add-host", f"{self.host_alias}:{self.host_address}")),
             *(("--read-only",) if self.read_only_root else ()),
+            *(argument for name, value in self.environment.items() for argument in ("--env", f"{name}={value}")),
             *(argument for mount in self.tmpfs for argument in ("--tmpfs", mount.argument())),
             "--security-opt",
             "no-new-privileges",

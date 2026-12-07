@@ -19,8 +19,8 @@ In, written by the runner into ``EPISODE_DIR``:
 Out, written here:
 
 ``state.json``
-    The sandbox's container name, written before the container exists, so the runner
-    can remove it if it has to kill this worker.
+    The names of the sandbox's container, its egress proxy and its network, written
+    before any of them exists, so the runner can remove them if it has to kill this worker.
 ``result.json``
     ``status`` (``completed``, ``time_budget_exceeded`` or ``infra_error``), the CLI's
     ``exit_code``, whether the agent was killed at its deadline, how many of the
@@ -41,7 +41,7 @@ Out, written here:
 
 The worker exits 0 when the episode ran, whatever the agent did, and 3 when it could
 not run it (``status: infra_error``): the policy server did not answer, Docker failed,
-the CLI did not install. Anything else is a crash, and ``result.json`` may be missing.
+the CLI does not run in the image. Anything else is a crash, and ``result.json`` may be missing.
 
 Slime is imported lazily, so this module also imports where Slime is absent, for
 the runner's constants and for tests of the parts that need no Slime.
@@ -74,14 +74,17 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
+from honing.backends.docker.egress import EgressRoute
 from honing.backends.docker.sandbox import LocalContainerSandbox
 from honing.backends.slime.agent_episode import (
     COPY_SECONDS,
     EPISODE_FILE,
     EXIT_INFRA,
     EXIT_TIME_BUDGET_EXCEEDED,
+    GIT_CONFIG_SYSTEM,
     HARNESS_DIR,
     LOG_FILE,
+    NETWORK_OPEN,
     RESULT_FILE,
     SCHEMA_VERSION,
     SLIME_META_DIR,
@@ -100,6 +103,8 @@ from honing.backends.slime.agent_episode import (
     Episode,
     EpisodeFileError,
     PlacedFile,
+    agent_tmpfs,
+    episode_inodes,
     read_episode,
 )
 
@@ -135,7 +140,6 @@ SLIME_SIGNATURES: Mapping[str, tuple[str, ...]] = {
         "*time_budget_sec",
         "*prompt",
     ),
-    "harness/claude_code.py:ClaudeCodeHarness.install_cli": ("sb",),
     "adapters/common.py:BaseAdapter.__init__": (
         "*tokenizer",
         "*sglang_url",
@@ -160,11 +164,8 @@ SLIME_SIGNATURES: Mapping[str, tuple[str, ...]] = {
 # Module-level and class-level constants this worker relies on, by the same paths.
 SLIME_CONSTANTS: Mapping[str, object] = {
     "sandbox.py:EXIT_TIME_BUDGET_EXCEEDED": EXIT_TIME_BUDGET_EXCEEDED,
-    "harness/claude_code.py:ClaudeCodeHarness.node_tarball_env": "SLIME_AGENT_NODE_TARBALL",
-    "harness/claude_code.py:ClaudeCodeHarness.cli_tarball_env": "SLIME_AGENT_CC_TARBALL",
     "harness/claude_code.py:ClaudeCodeHarness.extra_args_env": "SLIME_AGENT_CC_EXTRA_ARGS",
 }
-CLI_TARBALL_ENVS = ("SLIME_AGENT_NODE_TARBALL", "SLIME_AGENT_CC_TARBALL")
 CLI_EXTRA_ARGS_ENV = "SLIME_AGENT_CC_EXTRA_ARGS"
 
 
@@ -401,18 +402,20 @@ def _get_json(url: str) -> object:
 
 
 def _bind_host(episode: Episode) -> str:
-    """Where the adapter listens: the address the sandbox's host alias reaches.
+    """Where the adapter listens: the address ``host-gateway`` reaches.
 
-    Under colima and Docker Desktop ``host-gateway`` is the Mac's loopback, so
-    ``127.0.0.1`` serves the sandbox without opening the adapter to the network. On
-    Linux it is the bridge network's gateway (``sandbox.py:16-19``).
+    The sandbox on an open network, or its egress proxy on a restricted one, calls the
+    adapter there. Under colima and Docker Desktop ``host-gateway`` is the Mac's
+    loopback, so ``127.0.0.1`` serves it without opening the adapter to the network.
+    On Linux it is the default bridge's gateway (``sandbox.py:16-19``), the network
+    both are on.
     """
     if episode.adapter_bind_host:
         return episode.adapter_bind_host
     if sys.platform == "darwin":
         return "127.0.0.1"
     inspected = subprocess.run(
-        ["docker", "network", "inspect", episode.network, "--format", "{{(index .IPAM.Config 0).Gateway}}"],
+        ["docker", "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"],
         capture_output=True,
         text=True,
         check=True,
@@ -435,25 +438,6 @@ async def _delivery(sandbox: LocalContainerSandbox, placement: tuple[PlacedFile,
         ok = code == 0 and out.split(" ", 1)[0] == placed.sha256
         delivered.update(dict.fromkeys(placed.paths, ok))
     return delivered
-
-
-def _check_cli_tarballs(episode: Episode) -> None:
-    """Fail before any sandbox exists when the CLI is to be installed from tarballs that are not there.
-
-    Slime's ``install_cli`` reads them from the environment with ``os.environ[...]``,
-    and a missing file would only surface once the sandbox is up.
-    """
-    if not episode.install_cli:
-        return
-    problems = []
-    for name in CLI_TARBALL_ENVS:
-        value = os.environ.get(name, "")
-        if not value:
-            problems.append(f"{name} is not set")
-        elif not Path(value).is_file():
-            problems.append(f"{name}={value} is not a file")
-    if problems:
-        raise _InfraError(f"cli.install is set, but {'; '.join(problems)}")
 
 
 _STOP_TOOLS = ("ps", "pkill")
@@ -522,17 +506,80 @@ def _policy_server(slime: Any, episode: Episode, result: dict[str, Any]) -> Any:
     return tokenizer
 
 
+def _route(episode: Episode, adapter_port: int) -> EgressRoute | None:
+    """The sandbox's egress route on a restricted network, or ``None`` on an open one."""
+    if episode.network == NETWORK_OPEN:
+        _LOGGER.warning("the sandbox is on Docker's open bridge network: it reaches the internet and the host")
+        return None
+    return EgressRoute(
+        adapter_port,
+        proxy_image=episode.proxy_image,
+        alias=episode.adapter_alias,
+        lifetime_seconds=episode.lifetime_seconds,
+        name_prefix=f"{episode.name_prefix}-egress",
+    )
+
+
+def _sampling(episode: Episode) -> dict[str, object]:
+    sampling = dict(episode.sampling_defaults)
+    if episode.max_new_tokens is not None:
+        sampling["max_new_tokens"] = episode.max_new_tokens
+    return sampling
+
+
+def _containers(
+    episode_dir: Path, episode: Episode, result: dict[str, Any], adapter_port: int
+) -> tuple[EgressRoute | None, LocalContainerSandbox]:
+    """The episode's route and sandbox, not yet created, with their names in ``state.json`` before either exists.
+
+    The runner removes what ``state.json`` names if it has to kill this worker.
+    """
+    route = _route(episode, adapter_port)
+    sandbox = _sandbox(episode)
+    result["sandbox_id"] = sandbox.sandbox_id
+    state = {
+        "sandbox_id": sandbox.sandbox_id,
+        "proxy_id": None if route is None else route.proxy_id,
+        "network": None if route is None else route.network,
+        "adapter_port": adapter_port,
+    }
+    _write_json(episode_dir / STATE_FILE, state)
+    return route, sandbox
+
+
+def _join(sandbox: LocalContainerSandbox, route: EgressRoute) -> None:
+    """Put the sandbox, not yet created, on the route's network, with its alias naming the proxy."""
+    assert route.address is not None, "the route is entered first"
+    sandbox.network, sandbox.host_address = route.network, route.address
+
+
+def _sandbox(episode: Episode) -> LocalContainerSandbox:
+    """The agent's sandbox, on the default bridge until a route puts it on its own network.
+
+    Its root filesystem is read-only: the tmpfs mounts are all it can write, each capped.
+    """
+    return LocalContainerSandbox(
+        episode.image,
+        limits=episode.limits,
+        network="bridge",
+        host_alias=episode.adapter_alias,
+        lifetime_seconds=episode.lifetime_seconds,
+        name_prefix=episode.name_prefix,
+        # The runner checked the image is there; pulling one is not part of an episode.
+        pull_missing=False,
+        read_only_root=True,
+        tmpfs=agent_tmpfs(episode.workspace_bytes, episode.tmp_bytes, episode.home_bytes, episode_inodes(episode)),
+        environment={"GIT_CONFIG_SYSTEM": GIT_CONFIG_SYSTEM},
+    )
+
+
 async def _run_episode(episode_dir: Path, episode: Episode, result: dict[str, Any]) -> None:
     """Run the episode, filling ``result`` as it goes; raise :class:`_InfraError` when it cannot run."""
     started = time.monotonic()
-    _check_cli_tarballs(episode)
     slime = _slime()
     tokenizer = _policy_server(slime, episode, result)
     counts = _Counts()
     _count_turns(slime.common, counts)
-    sampling = dict(episode.sampling_defaults)
-    if episode.max_new_tokens is not None:
-        sampling["max_new_tokens"] = episode.max_new_tokens
     adapter = slime.adapters.AnthropicAdapter(
         tokenizer=tokenizer,
         sglang_url=episode.sglang_url,
@@ -553,27 +600,23 @@ async def _run_episode(episode_dir: Path, episode: Episode, result: dict[str, An
     session = f"honing-{uuid.uuid4().hex}"
     timings: dict[str, float] = result["timings"]
     try:
-        adapter.open_session(session, sampling_defaults=sampling, max_context_tokens=result["max_context_tokens"])
-        sandbox = LocalContainerSandbox(
-            episode.image,
-            limits=episode.limits,
-            network=episode.network,
-            host_alias=episode.host_alias,
-            lifetime_seconds=episode.lifetime_seconds,
-            name_prefix=episode.name_prefix,
-            # The runner checked the image is there; pulling one is not part of an episode.
-            pull_missing=False,
+        adapter.open_session(
+            session, sampling_defaults=_sampling(episode), max_context_tokens=result["max_context_tokens"]
         )
-        result["sandbox_id"] = sandbox.sandbox_id
-        _write_json(episode_dir / STATE_FILE, {"sandbox_id": sandbox.sandbox_id, "adapter_port": handle.port})
+        route, sandbox = _containers(episode_dir, episode, result, handle.port)
         harness = slime.harness.ClaudeCodeHarness()
+        adapter_url = f"http://{episode.adapter_alias}:{handle.port}" if route is None else route.url
         async with contextlib.AsyncExitStack() as stack:
 
             async def set_up() -> None:
-                # Creating and starting the container count against the setup timeout too. Entered
-                # through the stack, the sandbox is removed on the way out wherever the timeout lands.
+                # Starting the route and the container count against the setup timeout too. Entered
+                # through the stack, both are removed on the way out wherever the timeout lands,
+                # the sandbox first, since Docker does not remove a network a container is on.
+                if route is not None:
+                    await stack.enter_async_context(route)
+                    _join(sandbox, route)
                 await stack.enter_async_context(sandbox)
-                await _set_up(episode_dir, episode, sandbox, harness, result)
+                await _set_up(episode_dir, episode, sandbox, result)
 
             try:
                 await asyncio.wait_for(set_up(), episode.setup_timeout_seconds)
@@ -589,7 +632,7 @@ async def _run_episode(episode_dir: Path, episode: Episode, result: dict[str, An
                 sandbox,
                 workdir=WORKDIR,
                 session_id=session,
-                adapter_url=f"http://{episode.host_alias}:{handle.port}",
+                adapter_url=adapter_url,
                 time_budget_sec=episode.time_budget_seconds,
                 prompt=episode.prompt,
             )
@@ -622,22 +665,13 @@ async def _run_episode(episode_dir: Path, episode: Episode, result: dict[str, An
     )
 
 
-async def _set_up(
-    episode_dir: Path, episode: Episode, sandbox: LocalContainerSandbox, harness: Any, result: dict[str, Any]
-) -> None:
+async def _set_up(episode_dir: Path, episode: Episode, sandbox: LocalContainerSandbox, result: dict[str, Any]) -> None:
+    # Streamed into the working directory's tmpfs, not staged in /tmp, so /tmp need not hold the workspace too.
     archive = pack_workspace(episode_dir, episode_dir / ".copy-in.tar")
     try:
-        await sandbox.write_file("/tmp/honing-copy-in.tar", archive)
+        await sandbox.extract(archive, WORKDIR)
     finally:
         archive.unlink(missing_ok=True)
-    await sandbox.exec(
-        f"mkdir -p {WORKDIR} && tar xf /tmp/honing-copy-in.tar -C {WORKDIR} --no-same-owner"
-        " && rm -f /tmp/honing-copy-in.tar",
-        check=True,
-        timeout=COPY_SECONDS,
-    )
-    if episode.install_cli:
-        await harness.install_cli(sandbox)
     code, out, err = await sandbox.exec(f"{CLI_PATH} --version", user="root", timeout=60)
     if code != 0:
         raise _InfraError(f"{CLI_PATH} does not run in {episode.image} (exit {code}): {(err or out)[-500:]}")

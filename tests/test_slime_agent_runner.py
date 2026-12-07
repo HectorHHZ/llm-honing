@@ -12,6 +12,7 @@ import asyncio
 import base64
 import io
 import json
+import logging
 import os
 import sys
 import tarfile
@@ -25,6 +26,7 @@ import pytest
 from honing.backends.slime import (
     AgentEpisodeSettings,
     AgentWorkerError,
+    ContainerLimits,
     HarnessRefusedError,
     Placement,
     SlimeAgentDeliveryProbe,
@@ -150,10 +152,15 @@ def docker_log(tmp_path: Path) -> Path:
 
 
 def removed(log: Path) -> list[list[str]]:
+    """The ``docker rm`` and ``docker network rm`` calls, in order."""
     if not log.exists():
         return []
     entries = [json.loads(line) for line in log.read_text().splitlines()]
-    return [entry["argv"] for entry in entries if "argv" in entry and entry["argv"][0] == "rm"]
+    return [
+        entry["argv"]
+        for entry in entries
+        if "argv" in entry and (entry["argv"][0] == "rm" or entry["argv"][:2] == ["network", "rm"])
+    ]
 
 
 # --- placement ---------------------------------------------------------------------------------------------------
@@ -356,9 +363,14 @@ def test_an_episode_writes_the_files_the_worker_reads_and_returns_its_outcome(tm
         "served_model": "m",
         "tokenizer_location": "/models/tok",
     }
-    assert record["cli"] == {"install": True, "extra_args": ""}
+    assert record["cli"] == {"extra_args": ""}
     assert record["adapter"]["max_new_tokens"] is None
-    assert record["sandbox"]["image"] == "honing-agent:test"
+    sandbox = record["sandbox"]
+    assert (sandbox["image"], sandbox["network"], sandbox["proxy_image"]) == (
+        "honing-agent:test",
+        "restricted",
+        runner_module.PROXY_IMAGE,
+    )
     assert [(entry["target"], entry["paths"]) for entry in record["placement"]] == [
         (placement.target, list(placement.paths)) for placement in place_harness(EVERY_KIND)
     ]
@@ -404,26 +416,76 @@ def test_a_missing_image_raises_before_any_episode(tmp_path: Path, docker_log: P
 
 
 @pytest.mark.integration
-def test_the_image_is_checked_once_per_runner(tmp_path: Path, docker_log: Path) -> None:
+def test_the_images_are_checked_and_stale_networks_pruned_once_per_runner(tmp_path: Path, docker_log: Path) -> None:
     runner = make_runner(tmp_path)
     run(runner)
     run(runner)
     assert len(list((tmp_path / "episodes").iterdir())) == 2
+    assert _docker_calls(docker_log, "image") == [
+        ["image", "inspect", "honing-agent:test"],
+        ["image", "inspect", runner_module.PROXY_IMAGE],
+    ]
+    lifetime = AgentEpisodeSettings(image="i").sandbox_lifetime_seconds
+    assert _docker_calls(docker_log, "network") == [
+        ["network", "prune", "--force", "--filter", "label=honing.sandbox=1", "--filter", f"until={lifetime}s"]
+    ]
+
+
+@pytest.mark.integration
+def test_a_missing_proxy_image_raises_before_any_episode(tmp_path: Path, docker_log: Path) -> None:
+    settings = AgentEpisodeSettings(image="honing-agent:test", proxy_image="no-such-proxy")
+    script = {"image": {"exit": 1, "stderr": "No such image", "when_arg": "no-such-proxy"}}
+    runner = make_runner(tmp_path, settings=settings, docker=script)
+    with pytest.raises(AgentWorkerError, match="build or pull no-such-proxy first"):
+        run(runner)
+    assert not (tmp_path / "episodes").exists()
+
+
+@pytest.mark.integration
+def test_an_open_network_checks_only_the_agents_image_and_logs_a_warning(
+    tmp_path: Path, docker_log: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger=runner_module.__name__):
+        runner = make_runner(tmp_path, settings=AgentEpisodeSettings(image="honing-agent:test", network="open"))
+    assert "open bridge network" in caplog.text
+    run(runner)
     assert _docker_calls(docker_log, "image") == [["image", "inspect", "honing-agent:test"]]
+    episode = files.read_episode(episode_dir(tmp_path) / files.EPISODE_FILE)
+    assert episode.network == "open"
 
 
 @pytest.mark.functional
 def test_the_optional_cli_and_token_settings_reach_the_worker(tmp_path: Path) -> None:
+    settings = AgentEpisodeSettings(image="i", max_new_tokens=8192, cli_extra_args="--disallowedTools WebSearch")
+    run(make_runner(tmp_path, settings=settings))
+    episode = files.read_episode(episode_dir(tmp_path) / files.EPISODE_FILE)
+    assert (episode.max_new_tokens, episode.cli_extra_args) == (8192, "--disallowedTools WebSearch")
+
+
+@pytest.mark.functional
+def test_the_network_and_disk_settings_reach_the_worker(tmp_path: Path) -> None:
     settings = AgentEpisodeSettings(
-        image="i", max_new_tokens=8192, cli_extra_args="--disallowedTools WebSearch", install_cli=False
+        image="i",
+        adapter_alias="model-proxy",
+        proxy_image="proxy:1",
+        workspace_bytes=3 * 2**20,
+        tmp_bytes=5 * 2**20,
+        home_bytes=7 * 2**20,
+        process_headroom_bytes=11 * 2**20,
+        workspace_inodes=13,
+        tmp_inodes=17,
+        home_inodes=19,
     )
     run(make_runner(tmp_path, settings=settings))
     episode = files.read_episode(episode_dir(tmp_path) / files.EPISODE_FILE)
-    assert (episode.max_new_tokens, episode.cli_extra_args, episode.install_cli) == (
-        8192,
-        "--disallowedTools WebSearch",
-        False,
+    assert (episode.network, episode.adapter_alias, episode.proxy_image) == ("restricted", "model-proxy", "proxy:1")
+    assert (episode.workspace_bytes, episode.tmp_bytes, episode.home_bytes, episode.process_headroom_bytes) == (
+        3 * 2**20,
+        5 * 2**20,
+        7 * 2**20,
+        11 * 2**20,
     )
+    assert files.episode_inodes(episode) == (13, 17, 19)
 
 
 @pytest.mark.functional
@@ -498,10 +560,62 @@ def test_an_ordinary_outcome_names_no_failure(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-def test_only_the_default_bridge_network_is_accepted() -> None:
-    assert AgentEpisodeSettings(image="i").network == "bridge"
-    with pytest.raises(ContractError, match="only Docker's default 'bridge' network, not 'honing-net'"):
-        AgentEpisodeSettings(image="i", network="honing-net")
+def test_the_network_is_restricted_unless_open_is_asked_for() -> None:
+    assert AgentEpisodeSettings(image="i").network == "restricted"
+    assert AgentEpisodeSettings(image="i", network="open").network == "open"
+    with pytest.raises(ContractError, match=r"network must be one of .*not 'bridge'"):
+        AgentEpisodeSettings(image="i", network="bridge")
+
+
+@pytest.mark.unit
+def test_the_default_disk_sizes_and_headroom_fit_the_default_memory_limit() -> None:
+    settings = AgentEpisodeSettings(image="i")
+    mounts = settings.workspace_bytes + settings.tmp_bytes + settings.home_bytes + files.RUN_DIR_BYTES
+    assert (settings.workspace_bytes, settings.tmp_bytes, settings.home_bytes) == (
+        512 * 2**20,
+        512 * 2**20,
+        256 * 2**20,
+    )
+    assert mounts + settings.process_headroom_bytes <= settings.limits.memory_bytes == 4 * 2**30
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"workspace_bytes": 3 * 2**30}, "do not fit under its memory limit of 4294967296 bytes"),
+        ({"limits": ContainerLimits(memory_bytes=2**30)}, "do not fit under its memory limit of 1073741824 bytes"),
+        ({"process_headroom_bytes": 3 * 2**30}, "do not fit"),
+        ({"tmp_bytes": 0}, "tmp_bytes must be positive"),
+        ({"process_headroom_bytes": 0}, "process_headroom_bytes must be positive"),
+    ],
+)
+def test_disk_sizes_that_do_not_fit_the_memory_limit_are_refused(overrides: dict[str, object], message: str) -> None:
+    with pytest.raises(ContractError, match=message):
+        AgentEpisodeSettings(image="i", **overrides)  # type: ignore[arg-type]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["workspace_inodes", "tmp_inodes", "home_inodes"])
+def test_a_file_cap_that_is_not_positive_is_refused(name: str) -> None:
+    with pytest.raises(ContractError, match=f"{name} must be positive"):
+        AgentEpisodeSettings(image="i", **{name: 0})  # type: ignore[arg-type]
+
+
+@pytest.mark.unit
+def test_the_default_file_caps() -> None:
+    settings = AgentEpisodeSettings(image="i")
+    assert (settings.workspace_inodes, settings.tmp_inodes, settings.home_inodes) == (65536, 16384, 16384)
+
+
+@pytest.mark.unit
+def test_sizes_that_exactly_fill_the_memory_limit_are_accepted() -> None:
+    size = 8 * 2**20
+    limits = ContainerLimits(memory_bytes=4 * size + files.RUN_DIR_BYTES)
+    sizes = {"workspace_bytes": size, "tmp_bytes": size, "home_bytes": size, "process_headroom_bytes": size}
+    AgentEpisodeSettings(image="i", limits=limits, **sizes)  # type: ignore[arg-type]
+    with pytest.raises(ContractError, match="do not fit"):
+        AgentEpisodeSettings(image="i", limits=limits, **{**sizes, "tmp_bytes": size + 1})  # type: ignore[arg-type]
 
 
 @pytest.mark.unit
@@ -579,7 +693,12 @@ def test_a_worker_past_its_deadline_is_killed_with_its_children_and_its_sandbox_
     directory = episode_dir(tmp_path)
     assert _dead(int((directory / "child.pid").read_text()))
     prefix = json.loads((directory / files.EPISODE_FILE).read_text())["sandbox"]["name_prefix"]
-    assert removed(docker_log) == [["rm", "--force", f"{prefix}-fake"]]
+    # The sandbox first, then its proxy, then the network, which Docker refuses to remove while either is on it.
+    assert removed(docker_log) == [
+        ["rm", "--force", f"{prefix}-fake"],
+        ["rm", "--force", f"{prefix}-fake-proxy"],
+        ["network", "rm", "--force", f"{prefix}-fake-net"],
+    ]
 
 
 @pytest.mark.integration
@@ -600,7 +719,7 @@ def test_a_cancelled_episode_kills_the_worker_removes_its_sandbox_and_stays_canc
         asyncio.run(scenario())
     directory = episode_dir(tmp_path)
     assert _dead(int((directory / "child.pid").read_text()))
-    assert len(removed(docker_log)) == 1
+    assert len(removed(docker_log)) == 3
 
 
 # --- conformance -------------------------------------------------------------------------------------------------
@@ -910,7 +1029,7 @@ def test_an_episode_file_with_a_wrong_field_is_refused(tmp_path: Path) -> None:
     with pytest.raises(files.EpisodeFileError, match="time_budget_seconds' must be int, not bool"):
         files.read_episode(path)
     record["agent"]["time_budget_seconds"] = 10
-    record["schema_version"] = 2
+    record["schema_version"] = 1
     path.write_text(json.dumps(record))
-    with pytest.raises(files.EpisodeFileError, match="schema_version must be 1"):
+    with pytest.raises(files.EpisodeFileError, match="schema_version must be 2"):
         files.read_episode(path)
