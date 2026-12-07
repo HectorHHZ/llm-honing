@@ -25,6 +25,7 @@ import pytest
 from honing.core import ContractError, EpisodeOutcome, Grade, HarnessSpec, PolicyRef, RunnerSupport, Task, TaskGrader
 from honing.e2e import check_runner
 from honing.harness.graders import (
+    AGENT_EXEC_ENV,
     FINAL_OUTPUT_ENV,
     METADATA_ENV,
     TASK_ID_ENV,
@@ -285,7 +286,24 @@ def test_the_command_sees_no_host_environment_beyond_path(
     grade = _local_grade(tmp_path, agent, _python(LIST_ENV))
     assert grade.feedback is not None
     names = set(json.loads(grade.feedback)) - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}  # set by the OS on macOS
-    assert names == {"PATH", "HOME", "TMPDIR", "LANG", WORKSPACE_ENV, TASK_ID_ENV, FINAL_OUTPUT_ENV, METADATA_ENV}
+    assert names == {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "LANG",
+        WORKSPACE_ENV,
+        AGENT_EXEC_ENV,
+        TASK_ID_ENV,
+        FINAL_OUTPUT_ENV,
+        METADATA_ENV,
+    }
+
+
+@pytest.mark.functional
+def test_the_host_runs_the_agents_code_with_no_prefix(tmp_path: Path, agent: Path) -> None:
+    # Nothing on the host can start the agent's code as another user, so a grader is told to start it as is.
+    show = "import json, os; print(json.dumps({'score': 1, 'feedback': repr(os.environ['HONING_AGENT_EXEC'])}))"
+    assert _local_grade(tmp_path, agent, _python(show)) == Grade(score=1.0, feedback="''")
 
 
 SHOW_PLACES = (
