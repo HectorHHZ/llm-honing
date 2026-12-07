@@ -37,7 +37,7 @@ dev = [
     "pytest-cov",
     # Fails a pull request whose changed Python lines are less than 80 percent covered (CONTRIBUTING.md, Tests).
     "diff-cover>=9",
-    "ruff==0.17.3",
+    "ruff==0.17.6",
 ]
 # Diagram sources under system-design/ render with matplotlib alone.
 docs = ["matplotlib>=3.8"]
@@ -47,15 +47,15 @@ weight-edit = ["torch>=2.4", "safetensors>=0.4"]
 # Pinned exactly: Honing's parity tests assert upstream's draws.
 gepa = ["gepa==0.1.4"]
 # Opt-in ALE game environment. Pin the versions used by persisted action replay.
-space-invaders = ["gymnasium==1.2.3", "ale-py==0.11.2", "numpy==1.26.4"]
+space-invaders = ["gymnasium==1.4.0", "ale-py==0.12.1", "numpy==2.2.6"]
 # The ChatModel client (honing/harness/models.py). Pinned exactly, never a range: 1.82.7 and 1.82.8
 # were compromised on PyPI on 2026-03-24. Each upgrade is its own reviewed pull request.
 litellm = ["litellm==1.111.0"]
 # Reef's client (honing/backends/reef/), standard library only. Pinned exactly: 0.4.0 is
 # reef-client 91af039, the commit #137 pins. A Reef bump updates it with the links in the READMEs.
-reef = ["reef-client==0.4.0"]
+reef = ["reef-client==0.4.4"]
 # Opt-in W&B logging for end-to-end runs (honing/e2e/tracking.py). Pinned exactly, like litellm.
-wandb = ["wandb==0.31.0"]
+wandb = ["wandb==0.31.3"]
 
 [project.urls]
 Homepage = "https://github.com/HectorHHZ/llm-honing"
