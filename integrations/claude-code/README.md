@@ -18,3 +18,17 @@ docker build -t honing-egress -f honing/backends/docker/egress.Dockerfile honing
 
 To change the CLI's version, change `CLAUDE_CODE_VERSION` in the Dockerfile and the version
 `tests/test_docker_egress.py` and `tests/test_slime_agent_worker.py` expect.
+
+## Without Docker: enroot
+
+On a machine with enroot and no Docker daemon (Orchard's nodes), build the same image as a squashfs file and run
+episodes with `AgentEpisodeSettings(runtime="enroot", image="<path>.sqsh")`:
+
+```bash
+scripts/enroot/build-claude-code.sh /tmp/honing-claude-code.sqsh
+```
+
+The script reads the Debian digest, the Node and Claude Code versions and Node's checksums from the Dockerfile, so
+the two images cannot drift. It adds socat and iproute2 (the sandbox's egress forwarder and loopback) and gives the
+`agent` user uid 0, since an enroot sandbox maps one uid only. The image is about 1 GB unpacked: build it on
+node-local disk (`ENROOT_BUILD_DIR`, default `/tmp`).

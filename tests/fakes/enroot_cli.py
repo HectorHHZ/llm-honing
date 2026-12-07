@@ -9,7 +9,8 @@ variables a test checks (``ENROOT_*``, ``HOME``, ``PATH`` and the ``FAKE_SECRET`
 argv after ``unshare``'s options, ``NSpid: <pid> 1``) and then becomes that command, the sandbox's
 init, run by the local bash. The JSON file ``$FAKE_ENROOT_FILE`` (the behaviour; a missing file is
 ``{}``) can make it exit first (``start_exit``,
-``start_stderr``) or skip the ``/proc`` entry (``no_proc``). The init's ``/dev/shm`` FIFO is put in a
+``start_stderr``), skip the ``/proc`` entry (``no_proc``), or fork the init and stay behind until
+killed (``linger``), as an enroot that does not exit when its container ends. The init's ``/dev/shm`` FIFO is put in a
 directory next to ``$FAKE_PROC``.
 
 ``nsenter`` runs the argv after ``--preserve-credentials`` here, on this machine, with ``timeout``
@@ -27,7 +28,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
+import time
 from pathlib import Path
 
 
@@ -45,6 +48,11 @@ def _start(argv: list[str], behaviour: dict[str, object]) -> int:
     command = argv[argv.index("unshare") + 1 :]
     while command and command[0].startswith("--"):
         command = command[1:]
+    if behaviour.get("linger") and os.fork() != 0:
+        # enroot that does not exit when its container's init dies: it waits until killed itself.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        while True:
+            time.sleep(1)
     if not behaviour.get("no_proc"):
         entry = Path(os.environ["FAKE_PROC"]) / str(os.getpid())
         entry.mkdir(parents=True)

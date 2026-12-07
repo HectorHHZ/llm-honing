@@ -75,7 +75,8 @@ from types import SimpleNamespace
 from typing import Any
 
 from honing.backends.docker.egress import EgressRoute
-from honing.backends.docker.sandbox import LocalContainerSandbox
+from honing.backends.docker.sandbox import LocalContainerSandbox, SandboxError
+from honing.backends.enroot.sandbox import EnrootSandbox, UnixEgress
 from honing.backends.slime.agent_episode import (
     COPY_SECONDS,
     EPISODE_FILE,
@@ -86,6 +87,7 @@ from honing.backends.slime.agent_episode import (
     LOG_FILE,
     NETWORK_OPEN,
     RESULT_FILE,
+    RUNTIME_ENROOT,
     SCHEMA_VERSION,
     SLIME_META_DIR,
     STATE_FILE,
@@ -109,6 +111,8 @@ from honing.backends.slime.agent_episode import (
 )
 
 _LOGGER = logging.getLogger("honing.backends.slime.agent_worker")
+
+AgentSandbox = LocalContainerSandbox | EnrootSandbox
 
 SANDBOX_TRANSCRIPT = f"{WORKDIR}/{SLIME_META_DIR}/trajectory.jsonl"
 # ClaudeCodeHarness launches /usr/local/bin/claude (harness/claude_code.py:41,58).
@@ -408,10 +412,13 @@ def _bind_host(episode: Episode) -> str:
     adapter there. Under colima and Docker Desktop ``host-gateway`` is the Mac's
     loopback, so ``127.0.0.1`` serves it without opening the adapter to the network.
     On Linux it is the default bridge's gateway (``sandbox.py:16-19``), the network
-    both are on.
+    both are on. An enroot sandbox reaches it through a unix socket the worker
+    forwards to ``127.0.0.1``, so the adapter listens there.
     """
     if episode.adapter_bind_host:
         return episode.adapter_bind_host
+    if episode.runtime == RUNTIME_ENROOT:
+        return "127.0.0.1"
     if sys.platform == "darwin":
         return "127.0.0.1"
     inspected = subprocess.run(
@@ -428,7 +435,7 @@ class _InfraError(Exception):
     """The episode could not run for a reason that is not the agent's."""
 
 
-async def _delivery(sandbox: LocalContainerSandbox, placement: tuple[PlacedFile, ...]) -> dict[str, bool]:
+async def _delivery(sandbox: AgentSandbox, placement: tuple[PlacedFile, ...]) -> dict[str, bool]:
     """Which harness paths are in the working directory with their content, just before the CLI starts."""
     delivered: dict[str, bool] = {}
     for placed in placement:
@@ -443,7 +450,7 @@ async def _delivery(sandbox: LocalContainerSandbox, placement: tuple[PlacedFile,
 _STOP_TOOLS = ("ps", "pkill")
 
 
-async def _agent_processes(sandbox: LocalContainerSandbox) -> str:
+async def _agent_processes(sandbox: AgentSandbox) -> str:
     # A zombie (stat Z) is dead already, waiting for the container's init to reap it. The
     # pipeline exits with awk's code, so a nonzero one is the listing itself failing.
     code, out, err = await sandbox.exec("ps -u agent -o pid=,stat= | awk '$2 !~ /^Z/'", timeout=STOP_POLL_SECONDS)
@@ -452,13 +459,21 @@ async def _agent_processes(sandbox: LocalContainerSandbox) -> str:
     return out.strip()
 
 
-async def _stop_agent(sandbox: LocalContainerSandbox) -> int:
+async def _stop_agent(sandbox: AgentSandbox) -> int:
     """Kill every process of the ``agent`` user, and check none is left (a killed one may take a moment to go).
 
     Returns how many were running when it started. ``ps`` and ``pkill`` must be in
     the image (procps); without them the listing would come back empty and the agent
     would pass for stopped while it still writes, so their absence raises.
+
+    An enroot sandbox has one user, so ``pkill -u agent`` would match its pid 1 too;
+    it kills everything in its pid namespace but that instead (``stop_agent``).
     """
+    if isinstance(sandbox, EnrootSandbox):
+        try:
+            return await sandbox.stop_agent()
+        except SandboxError as error:
+            raise _InfraError(str(error)) from None
     tools = " ".join(_STOP_TOOLS)
     code, out, err = await sandbox.exec(
         f'for tool in {tools}; do command -v "$tool" > /dev/null || echo "$tool"; done', timeout=STOP_POLL_SECONDS
@@ -507,7 +522,9 @@ def _policy_server(slime: Any, episode: Episode, result: dict[str, Any]) -> Any:
 
 
 def _route(episode: Episode, adapter_port: int) -> EgressRoute | None:
-    """The sandbox's egress route on a restricted network, or ``None`` on an open one."""
+    """The sandbox's Docker egress route on a restricted network, or ``None`` on an open one or under enroot."""
+    if episode.runtime == RUNTIME_ENROOT:
+        return None
     if episode.network == NETWORK_OPEN:
         _LOGGER.warning("the sandbox is on Docker's open bridge network: it reaches the internet and the host")
         return None
@@ -520,6 +537,16 @@ def _route(episode: Episode, adapter_port: int) -> EgressRoute | None:
     )
 
 
+def _adapter_url(episode: Episode, route: EgressRoute | None, sandbox: AgentSandbox, adapter_port: int) -> str:
+    """The adapter's URL as the agent sees it: through the enroot egress, the Docker proxy, or ``host-gateway``."""
+    if isinstance(sandbox, EnrootSandbox):
+        assert sandbox.egress is not None
+        return sandbox.egress.url
+    if route is None:
+        return f"http://{episode.adapter_alias}:{adapter_port}"
+    return route.url
+
+
 def _sampling(episode: Episode) -> dict[str, object]:
     sampling = dict(episode.sampling_defaults)
     if episode.max_new_tokens is not None:
@@ -529,35 +556,54 @@ def _sampling(episode: Episode) -> dict[str, object]:
 
 def _containers(
     episode_dir: Path, episode: Episode, result: dict[str, Any], adapter_port: int
-) -> tuple[EgressRoute | None, LocalContainerSandbox]:
+) -> tuple[EgressRoute | None, AgentSandbox]:
     """The episode's route and sandbox, not yet created, with their names in ``state.json`` before either exists.
 
-    The runner removes what ``state.json`` names if it has to kill this worker.
+    The runner removes what ``state.json`` names if it has to kill this worker: Docker's
+    containers and network, or an enroot sandbox's init and runtime directory.
     """
     route = _route(episode, adapter_port)
-    sandbox = _sandbox(episode)
+    sandbox = _sandbox(episode, adapter_port)
     result["sandbox_id"] = sandbox.sandbox_id
     state = {
+        "runtime": episode.runtime,
         "sandbox_id": sandbox.sandbox_id,
         "proxy_id": None if route is None else route.proxy_id,
         "network": None if route is None else route.network,
+        "enroot_dir": str(sandbox.directory) if isinstance(sandbox, EnrootSandbox) else None,
         "adapter_port": adapter_port,
     }
     _write_json(episode_dir / STATE_FILE, state)
     return route, sandbox
 
 
-def _join(sandbox: LocalContainerSandbox, route: EgressRoute) -> None:
+def _join(sandbox: AgentSandbox, route: EgressRoute) -> None:
     """Put the sandbox, not yet created, on the route's network, with its alias naming the proxy."""
     assert route.address is not None, "the route is entered first"
+    assert isinstance(sandbox, LocalContainerSandbox), "only Docker sandboxes take a route"
     sandbox.network, sandbox.host_address = route.network, route.address
 
 
-def _sandbox(episode: Episode) -> LocalContainerSandbox:
-    """The agent's sandbox, on the default bridge until a route puts it on its own network.
+def _sandbox(episode: Episode, adapter_port: int) -> AgentSandbox:
+    """The agent's sandbox: a Docker one on the default bridge until a route puts it on its own network, or an
+    enroot one whose only way out forwards to the adapter on ``127.0.0.1:adapter_port``.
 
     Its root filesystem is read-only: the tmpfs mounts are all it can write, each capped.
     """
+    tmpfs = agent_tmpfs(episode.workspace_bytes, episode.tmp_bytes, episode.home_bytes, episode_inodes(episode))
+    environment = {"GIT_CONFIG_SYSTEM": GIT_CONFIG_SYSTEM}
+    if episode.runtime == RUNTIME_ENROOT:
+        # The Docker image sets it with ENV, which reaches docker exec; nsenter starts from a clean environment.
+        environment["DISABLE_AUTOUPDATER"] = "1"
+        return EnrootSandbox(
+            Path(episode.image),
+            runtime_dir=Path(episode.enroot_runtime_dir),
+            tmpfs=tmpfs,
+            egress=UnixEgress("127.0.0.1", adapter_port),
+            environment=environment,
+            lifetime_seconds=episode.lifetime_seconds,
+            name_prefix=episode.name_prefix,
+        )
     return LocalContainerSandbox(
         episode.image,
         limits=episode.limits,
@@ -568,8 +614,8 @@ def _sandbox(episode: Episode) -> LocalContainerSandbox:
         # The runner checked the image is there; pulling one is not part of an episode.
         pull_missing=False,
         read_only_root=True,
-        tmpfs=agent_tmpfs(episode.workspace_bytes, episode.tmp_bytes, episode.home_bytes, episode_inodes(episode)),
-        environment={"GIT_CONFIG_SYSTEM": GIT_CONFIG_SYSTEM},
+        tmpfs=tmpfs,
+        environment=environment,
     )
 
 
@@ -605,7 +651,7 @@ async def _run_episode(episode_dir: Path, episode: Episode, result: dict[str, An
         )
         route, sandbox = _containers(episode_dir, episode, result, handle.port)
         harness = slime.harness.ClaudeCodeHarness()
-        adapter_url = f"http://{episode.adapter_alias}:{handle.port}" if route is None else route.url
+        adapter_url = _adapter_url(episode, route, sandbox, handle.port)
         async with contextlib.AsyncExitStack() as stack:
 
             async def set_up() -> None:
@@ -665,7 +711,7 @@ async def _run_episode(episode_dir: Path, episode: Episode, result: dict[str, An
     )
 
 
-async def _set_up(episode_dir: Path, episode: Episode, sandbox: LocalContainerSandbox, result: dict[str, Any]) -> None:
+async def _set_up(episode_dir: Path, episode: Episode, sandbox: AgentSandbox, result: dict[str, Any]) -> None:
     # Streamed into the working directory's tmpfs, not staged in /tmp, so /tmp need not hold the workspace too.
     archive = pack_workspace(episode_dir, episode_dir / ".copy-in.tar")
     try:
@@ -679,9 +725,7 @@ async def _set_up(episode_dir: Path, episode: Episode, sandbox: LocalContainerSa
     result["delivery"] = await _delivery(sandbox, episode.placement)
 
 
-async def _copy_out(
-    episode_dir: Path, episode: Episode, sandbox: LocalContainerSandbox, result: dict[str, Any]
-) -> None:
+async def _copy_out(episode_dir: Path, episode: Episode, sandbox: AgentSandbox, result: dict[str, Any]) -> None:
     transcript = await sandbox.read_file(SANDBOX_TRANSCRIPT)
     if transcript:
         (episode_dir / TRANSCRIPT_FILE).write_text(transcript, encoding="utf-8")

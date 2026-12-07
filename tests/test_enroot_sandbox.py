@@ -35,7 +35,6 @@ from honing.backends.enroot.sandbox import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FAKE = REPO_ROOT / "tests" / "fakes" / "enroot_cli.py"
 TIMEOUT = REPO_ROOT / "tests" / "fakes" / "timeout_cli.py"
-INIT_PREFIX = [b"bash", b"-c"]
 
 
 # --- unit ---------------------------------------------------------------------------------------------------------
@@ -73,9 +72,9 @@ def _proc_entry(proc: Path, pid: int, argv: list[bytes], nspid: str) -> None:
 
 @pytest.mark.unit
 def test_init_pid_is_the_init_that_is_pid_1_in_its_own_namespace(tmp_path: Path) -> None:
-    from honing.backends.enroot.sandbox import _INIT
+    from honing.backends.enroot.sandbox import INIT
 
-    script = _INIT.encode()
+    script = INIT.encode()
     _proc_entry(tmp_path, 10, [b"bash", b"-c", script, b"other-id", b"60"], "10\t1")
     _proc_entry(tmp_path, 11, [b"bash", b"-c", script, b"my-id", b"60"], "11")  # not in a namespace of its own
     _proc_entry(tmp_path, 12, [b"sleep", b"my-id"], "12\t1")
@@ -86,6 +85,11 @@ def test_init_pid_is_the_init_that_is_pid_1_in_its_own_namespace(tmp_path: Path)
 
 
 @pytest.mark.unit
+def test_init_pid_finds_nothing_where_there_is_no_proc(tmp_path: Path) -> None:
+    assert init_pid(tmp_path / "absent", "my-id") is None
+
+
+@pytest.mark.unit
 def test_the_sandbox_refuses_bad_settings(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="lifetime"):
         EnrootSandbox(tmp_path / "i.sqsh", runtime_dir=tmp_path, lifetime_seconds=0)
@@ -93,6 +97,8 @@ def test_the_sandbox_refuses_bad_settings(tmp_path: Path) -> None:
         EnrootSandbox(tmp_path / "i.sqsh", runtime_dir=tmp_path, tmpfs=[Tmpfs("/dev/shm", 10)])
     with pytest.raises(ValueError, match="TCP port"):
         UnixEgress("127.0.0.1", 0)
+    with pytest.raises(ValueError, match="longer than 100 bytes"):
+        EnrootSandbox(tmp_path / "i.sqsh", runtime_dir=tmp_path / ("d" * 80), egress=UnixEgress("127.0.0.1", 9))
 
 
 @pytest.mark.unit
@@ -336,6 +342,29 @@ def test_a_cancelled_sandbox_still_kills_its_init_and_removes_its_files(fake: Ca
 
     pid = asyncio.run(scenario())
     assert not _alive(pid)
+    assert not sandbox.directory.exists()
+
+
+@pytest.mark.functional
+def test_an_enroot_that_outlives_its_container_is_killed_alone(
+    fake: Callable[..., EnrootSandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import honing.backends.enroot.sandbox as module
+
+    monkeypatch.setattr(module, "_STOP_SECONDS", 1.0)
+    _behave({"linger": True})
+    sandbox = fake()
+    holder: list[asyncio.subprocess.Process] = []
+
+    async def scenario() -> None:
+        async with sandbox:
+            assert sandbox._holder is not None
+            holder.append(sandbox._holder)
+
+    # The holder shares this process's group: a group kill would end the test run here.
+    with pytest.raises(SandboxError, match="did not exit in 1s; killed it"):
+        asyncio.run(scenario())
+    assert holder[0].returncode is not None
     assert not sandbox.directory.exists()
 
 
