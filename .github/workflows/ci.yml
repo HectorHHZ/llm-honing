@@ -449,16 +449,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[gepa]"
-      - name: Baseline schedulers end to end (round-robin, alternation and UCB over five arms, to the same dollar budget)
+      - name: Baseline schedulers end to end (round-robin, alternation, UCB and always-cheapest over five arms, to the same dollar budget)
         run: |
-          for scheduler in round_robin alternation ucb; do
+          for scheduler in round_robin alternation ucb cheapest; do
             jq --arg factory "honing.e2e.schedulers:$scheduler" '.components.scheduler.factory = $factory' \
               configs/e2e/tank_baselines_dry_run.json > "$RUNNER_TEMP/tank-baselines-$scheduler.json"
             python scripts/e2e/tank_campaign.py --config "$RUNNER_TEMP/tank-baselines-$scheduler.json" \
               --work-dir "$RUNNER_TEMP/tank-baselines/$scheduler"
             python scripts/e2e/check_campaign.py "$RUNNER_TEMP/tank-baselines/$scheduler"
           done
-          python scripts/e2e/check_equal_budget.py "$RUNNER_TEMP"/tank-baselines/{round_robin,alternation,ucb}
+          python scripts/e2e/check_equal_budget.py "$RUNNER_TEMP"/tank-baselines/{round_robin,alternation,ucb,cheapest}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

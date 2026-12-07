@@ -1,5 +1,5 @@
 {
-  "description": "The baseline schedulers (#178) on tank duels with no GPU or model, under a dollar budget: real rounds (the Node match process against the planner opponent, Honing's DecisionServer) with a stand-in decision model. The scheduler chooses every move from five arms on two levers: harness (GEPA, reflecting through a scripted chat model, and Meta-Harness, whose scripted proposer writes one candidate and then exits 1) and weights (sft on planner-teacher rounds, grpo on sampled rollouts, and a fixed direction edit). This file names round-robin; CI also runs it with the alternation and UCB factories, and checks the three runs' total costs differ by at most one move's cost. Every move is gated on 8 fresh rounds from the val seed pool, and a harness move must first pass its method's own selector on the fixed val tasks.",
+  "description": "The baseline schedulers (#178) on tank duels with no GPU or model, under a dollar budget: real rounds (the Node match process against the planner opponent, Honing's DecisionServer) with a stand-in decision model. The scheduler chooses every move from five arms on two levers: harness (GEPA, reflecting through a scripted chat model, and Meta-Harness, whose scripted proposer writes one candidate and then exits 1) and weights (sft on planner-teacher rounds, grpo on sampled rollouts, and a fixed direction edit). Every scheduler reads the warm-up history in configs/e2e/warmup (#180), from two earlier round-robin runs of this file: UCB scores it with its own moves, always-cheapest ranks the arms by its mean costs, and round-robin and alternation only record its checksum. This file names round-robin; CI also runs it with the alternation, UCB and always-cheapest factories, and checks the four runs' total costs differ by at most one move's cost and that all four read the same warm-up. Every move is gated on 8 fresh rounds from the val seed pool, and a harness move must first pass its method's own selector on the fixed val tasks.",
   "integration_dir": "integrations/tank-war",
   "suite": "tasks/suite.jsonl",
   "work_dir": "runs/tank-e2e-baselines",
@@ -9,6 +9,11 @@
   "episode_budget": 6,
   "samples_per_task": 2,
   "budget": {"unit": "usd", "limit": 0.2, "gpu_hour_usd": 2.5},
+  "warmup": {
+    "path": "configs/e2e/warmup/tank_baselines_dry_run.json",
+    "sha256": "b4e0874ba238c400be534067960e3103fff30f874c6d130ca016e0d206b94721",
+    "scored_start": "tank-ci-scored"
+  },
   "schedule": [],
   "requires": {"env": [], "commands": ["node"], "paths": []},
   "components": {

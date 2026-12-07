@@ -7,6 +7,10 @@ run, and a stop at that limit. A run admits no move once its spend reaches the
 limit, so each overshoots it by less than its last move's cost, and two runs'
 totals can differ by at most the most expensive single move of either. That is
 what this checks, so arms compared at one budget (#178) got the same money.
+
+It also checks that every run read the same warm-up history (#180), or none:
+each move line of each run's commit record names one warm-up checksum in its
+scheduler's state.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ def problems(work_dirs: list[Path]) -> list[str]:
                 found.append(f"{work}: a {step['move']} move's {key} is unknown")
             else:
                 largest = max(largest, cost)
+    found.extend(warmup_problems(work_dirs))
     if len(budgets) > 1:
         found.append(f"the runs have different budgets: {sorted(budgets)}")
     if totals and not found:
@@ -53,6 +58,38 @@ def problems(work_dirs: list[Path]) -> list[str]:
                 f"the runs' totals differ by {spread:.6g}, more than the largest move's {largest:.6g}: {listing}"
             )
     return found
+
+
+def warmup_problems(work_dirs: list[Path]) -> list[str]:
+    """Runs that did not all read one warm-up history, or none; empty when they did."""
+    found = []
+    warmups = {work: _warmups(work) for work in work_dirs}
+    for work, seen in warmups.items():
+        if len(seen) > 1:
+            found.append(f"{work}: the run's move lines name more than one warm-up: {sorted(map(str, seen))}")
+    named = {checksum for seen in warmups.values() for checksum in seen}
+    if len(named) > 1:
+        listing = ", ".join(f"{work.name} {sorted(map(str, seen))}" for work, seen in warmups.items())
+        found.append(f"the runs read different warm-ups: {listing}")
+    return found
+
+
+def _warmups(work: Path) -> set[str | None]:
+    """The warm-up checksums a run's move lines name; ``None`` for a line whose scheduler read none."""
+    seen: set[str | None] = set()
+    record = work / "releases" / "commits.jsonl"
+    if not record.is_file():  # check_campaign.py refuses a run without one; here it names no warm-up
+        return seen
+    for text in record.read_text(encoding="utf-8").splitlines():
+        line = json.loads(text)
+        if line.get("op") not in ("publish", "reject", "skip") or (
+            line.get("op") == "publish" and line.get("decision") is None
+        ):
+            continue
+        state = line.get("scheduler_state")
+        warmup = state.get("warmup") if isinstance(state, dict) else None
+        seen.add(warmup.get("sha256") if isinstance(warmup, dict) else None)
+    return seen
 
 
 def main(argv: list[str]) -> int:

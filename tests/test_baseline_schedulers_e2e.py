@@ -17,7 +17,7 @@ from honing.e2e import schedulers
 
 REPO = Path(__file__).resolve().parents[1]
 BASELINES = REPO / "configs/e2e/tank_baselines_dry_run.json"
-FACTORIES = ("round_robin", "alternation", "ucb")
+FACTORIES = ("round_robin", "alternation", "ucb", "cheapest")
 
 sys.path.insert(0, str(REPO / "scripts/e2e"))
 from check_campaign import problems  # noqa: E402
@@ -46,7 +46,7 @@ def _run(tmp_path: Path, factory: str, limit: float) -> Path:
 
 
 @pytest.mark.integration
-def test_each_baseline_runs_the_config_to_its_budget_and_the_three_spend_alike(
+def test_each_baseline_runs_the_config_to_its_budget_and_the_four_spend_alike(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # The stand-in match's moves cost about a tenth of a cent each, in serving time.
@@ -66,6 +66,11 @@ def test_each_baseline_runs_the_config_to_its_budget_and_the_three_spend_alike(
     names = {"gepa", "meta_harness", "sft", "grpo", "direction_edit"}
     assert set(arms) <= names and len(arms) == len(records) - 1
     assert all(record["scheduler"] == "ucb" for record in records[1:])
+    # Every run read the config's warm-up, and every move line names its checksum.
+    pinned = json.loads(BASELINES.read_text())["warmup"]["sha256"]
+    for work in works:
+        lines = [json.loads(line) for line in (work / "releases/commits.jsonl").read_text().splitlines()][1:]
+        assert {line["scheduler_state"]["warmup"]["sha256"] for line in lines} == {pinned}
 
 
 @pytest.mark.unit
@@ -139,6 +144,7 @@ def test_the_factories_refuse_arms_they_cannot_build() -> None:
 @pytest.mark.unit
 def test_a_config_whose_arm_names_a_missing_trainer_is_refused_before_any_round(tmp_path: Path) -> None:
     config = _stand_in("ucb", 0.004)
+    del config["warmup"]  # which would refuse the new arm first, for having no warm-up pulls
     config["components"]["scheduler"]["args"]["arms"]["weights"].append(
         {"name": "other", "kind": "train", "trainer": "nobody"}
     )

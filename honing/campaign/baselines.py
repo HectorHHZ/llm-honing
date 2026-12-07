@@ -1,4 +1,4 @@
-"""Baseline schedulers that choose among a fixed list of moves: round-robin, fixed alternation, and UCB.
+"""Baseline schedulers that choose among a fixed list of moves: round-robin, fixed alternation, UCB, always-cheapest.
 
 Each policy's choice is a pure function of what the arms have done so far
 (:class:`Pull`, folded into an :class:`ArmTally` per arm), the arm list, and
@@ -30,6 +30,20 @@ expected cost, the mean of what its moves that ran (not its infrastructure
 skips) have cost in the budget's unit, is more than what is left, and stops
 once no arm fits. An arm with no such moves yet has no expected cost and is
 always admitted.
+
+A scheduler can be given a frozen warm-up history
+(:mod:`honing.campaign.warmup`), what each arm gained and cost on development
+starts. It is kept apart from the scheduler's own pulls: UCB scores the two
+together, always-cheapest estimates costs from the warm-up alone, and
+round-robin and alternation do not read it. None of them folds a move into
+it, exports it, or counts its cost as spent; the state names its checksum so a
+record says which warm-up a run read, and a restore under another warm-up is
+refused.
+
+Always-cheapest takes the usable arm with the lowest expected cost, the mean
+cost of its warm-up pulls that ran, in the budget's unit. The estimate is fixed
+before any move runs, so the ranking never changes; an exhausted arm is passed
+over for the next cheapest. Equal estimates go by the seeded order.
 """
 
 from __future__ import annotations
@@ -42,7 +56,7 @@ import random
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, get_args
+from typing import TYPE_CHECKING, Literal, get_args
 
 from honing.campaign.cost import BudgetUnit, CampaignBudget
 from honing.core import (
@@ -55,6 +69,9 @@ from honing.core import (
     require,
 )
 from honing.release import read_record
+
+if TYPE_CHECKING:
+    from honing.campaign.warmup import WarmupHistory
 
 PullOutcome = Literal["published", "rejected", "nothing_found", "infrastructure", "exhausted"]
 #: UCB1's exploration constant, sqrt(2), for rewards in [0, 1].
@@ -123,6 +140,19 @@ class ArmTally:
             charged_usd=_plus(self.charged_usd, usd),
             charged_wall_seconds=self.charged_wall_seconds + wall,
             exhausted=self.exhausted or pull.outcome == "exhausted",
+        )
+
+    def merged(self, other: ArmTally) -> ArmTally:
+        """This tally and ``other`` added together, such as a warm-up prior and a run's own pulls."""
+        return ArmTally(
+            pulls=self.pulls + other.pulls,
+            scored=self.scored + other.scored,
+            gain=self.gain + other.gain,
+            scored_usd=_plus(self.scored_usd, other.scored_usd),
+            scored_wall_seconds=self.scored_wall_seconds + other.scored_wall_seconds,
+            charged_usd=_plus(self.charged_usd, other.charged_usd),
+            charged_wall_seconds=self.charged_wall_seconds + other.charged_wall_seconds,
+            exhausted=self.exhausted or other.exhausted,
         )
 
     def charged(self, unit: BudgetUnit) -> float | None:
@@ -297,23 +327,63 @@ def ucb_choice(
     return max(candidates, key=lambda name: (score(name), -candidates.index(name)))
 
 
-def fits_budget(tallies: Mapping[str, ArmTally], budget: CampaignBudget) -> Callable[[str], bool]:
+def merged(prior: Mapping[str, ArmTally], tallies: Mapping[str, ArmTally]) -> dict[str, ArmTally]:
+    """Each arm's warm-up ``prior`` and its run ``tallies`` added together."""
+    return {name: prior[name].merged(arm) for name, arm in tallies.items()}
+
+
+def spent(tallies: Mapping[str, ArmTally], unit: BudgetUnit) -> float:
+    """What a run's moves have cost in ``unit``, an unknown amount left out (the campaign stops on one)."""
+    charged = [arm.charged(unit) for arm in tallies.values()]
+    return sum(value for value in charged if value is not None)
+
+
+def fits_budget(
+    tallies: Mapping[str, ArmTally], budget: CampaignBudget, prior: Mapping[str, ArmTally] | None = None
+) -> Callable[[str], bool]:
     """Whether an arm's expected cost fits what is left of the budget.
 
     The expected cost is the mean, in the budget's unit, of the arm's moves
-    that ran: an infrastructure skip says nothing about what a move costs. An
-    arm with no such moves, or whose cost is unknown, is admitted.
+    that ran, warm-up ``prior`` included: an infrastructure skip says nothing
+    about what a move costs. An arm with no such moves, or whose cost is
+    unknown, is admitted. What is left counts the run's ``tallies`` only,
+    since the warm-up was spent on other starts.
     """
-    charged = [arm.charged(budget.unit) for arm in tallies.values()]
-    spent = sum(value for value in charged if value is not None)
-    left = budget.limit - spent
+    left = budget.limit - spent(tallies, budget.unit)
+    expected = tallies if prior is None else merged(prior, tallies)
 
     def fits(name: str) -> bool:
-        arm = tallies[name]
+        arm = expected[name]
         cost = arm.scored_cost(budget.unit)
         return arm.scored == 0 or cost is None or cost / arm.scored <= left
 
     return fits
+
+
+def cost_estimates(prior: Mapping[str, ArmTally], unit: BudgetUnit = "usd") -> dict[str, float]:
+    """Each arm's mean cost in ``unit`` over its warm-up pulls that ran.
+
+    Refused for an arm with no such pull, or whose cost in ``unit`` is
+    unknown: always-cheapest would otherwise rank it on a number nobody
+    measured.
+    """
+    estimates = {}
+    for name, arm in prior.items():
+        cost = arm.scored_cost(unit)
+        if arm.scored == 0:
+            raise ContractError(f"arm {name} has no warm-up pull that ran, so its cost cannot be estimated")
+        if cost is None:
+            raise ContractError(f"arm {name}'s warm-up {unit} is unknown, so its cost cannot be estimated")
+        estimates[name] = cost / arm.scored
+    return estimates
+
+
+def cheapest_choice(estimates: Mapping[str, float], order: Sequence[str], usable: Callable[[str], bool]) -> str | None:
+    """The usable arm with the lowest estimate, ties to the earlier in ``order``; ``None`` if none is usable."""
+    candidates = [name for name in order if usable(name)]
+    if not candidates:
+        return None
+    return min(candidates, key=lambda name: (estimates[name], candidates.index(name)))
 
 
 # ---------------------------------------------------------------- schedulers
@@ -323,7 +393,8 @@ class _BaselineScheduler:
     """What the three baselines share: the arms, their tallies, the pending choice, and the state."""
 
     name: str
-    state_schema_version = 1
+    #: 2 added the warm-up's checksum (#180).
+    state_schema_version = 2
 
     def __init__(
         self,
@@ -332,6 +403,7 @@ class _BaselineScheduler:
         seed: int = 0,
         budget: CampaignBudget | None = None,
         admit_by_expected_cost: bool = False,
+        warmup: WarmupHistory | None = None,
     ) -> None:
         require(len(arms) > 0, "a baseline scheduler needs at least one arm")
         names = [arm.name for arm in arms]
@@ -344,6 +416,9 @@ class _BaselineScheduler:
         self._admit_by_expected_cost = admit_by_expected_cost
         self._digest = _arms_digest(arms)
         self._tallies = tally((), names)
+        self._warmup = warmup
+        # Frozen: nothing folds into it or exports it, so no scored move can reach it.
+        self._prior = warmup.prior(names) if warmup is not None else tally((), names)
         self._last: str | None = None
         self._last_in_lever: dict[str, str] = {}
         self._choices = 0
@@ -356,18 +431,25 @@ class _BaselineScheduler:
 
     @property
     def tallies(self) -> Mapping[str, ArmTally]:
+        """The arms' own pulls in this run, without the warm-up."""
         return dict(self._tallies)
+
+    @property
+    def prior(self) -> Mapping[str, ArmTally]:
+        """The warm-up's tallies, all zero without one."""
+        return dict(self._prior)
+
+    def _fits(self) -> Callable[[str], bool] | None:
+        if not self._admit_by_expected_cost or self._budget is None:
+            return None
+        return fits_budget(self._tallies, self._budget, self._prior)
 
     def _choose(self, usable: Callable[[str], bool]) -> str | None:
         raise NotImplementedError
 
     def next_move(self, state: CampaignState) -> Move:
         self._settle_pending(state.history)
-        fits = (
-            fits_budget(self._tallies, self._budget)
-            if self._admit_by_expected_cost and self._budget is not None
-            else None
-        )
+        fits = self._fits()
 
         def usable(name: str) -> bool:
             return not self._tallies[name].exhausted and (fits is None or fits(name))
@@ -399,6 +481,7 @@ class _BaselineScheduler:
             SCHEDULER_STATE_VERSION_KEY: self.state_schema_version,
             "arms": self._digest,
             "seed": self._seed,
+            "warmup": None if self._warmup is None else self._warmup.record(),
             "choices": self._choices,
             "pending": None if self._pending is None else dict(self._pending),
             "last": self._last,
@@ -411,6 +494,11 @@ class _BaselineScheduler:
             raise ContractError("the state is for another arm list: its arms' names, levers or moves differ")
         if state.get("seed") != self._seed:
             raise ContractError(f"the state is for seed {state.get('seed')!r}, but this scheduler has {self._seed}")
+        warmup = None if self._warmup is None else self._warmup.record()
+        if state.get("warmup") != warmup:
+            raise ContractError(
+                f"the state is for warm-up {state.get('warmup')!r}, but this scheduler read {warmup!r}"
+            )
         tallies, choices, pending = state.get("tallies"), state.get("choices"), state.get("pending")
         last, last_in_lever = state.get("last"), state.get("last_in_lever")
         if not isinstance(tallies, Mapping) or set(tallies) != set(self._arms):
@@ -470,8 +558,9 @@ class RoundRobinScheduler(_BaselineScheduler):
         seed: int = 0,
         budget: CampaignBudget | None = None,
         admit_by_expected_cost: bool = False,
+        warmup: WarmupHistory | None = None,
     ) -> None:
-        super().__init__(arms, seed=seed, budget=budget, admit_by_expected_cost=admit_by_expected_cost)
+        super().__init__(arms, seed=seed, budget=budget, admit_by_expected_cost=admit_by_expected_cost, warmup=warmup)
         self._order = shuffled_arms(arms, seed)
 
     @property
@@ -501,6 +590,7 @@ class AlternationScheduler(_BaselineScheduler):
         seed: int = 0,
         budget: CampaignBudget | None = None,
         admit_by_expected_cost: bool = False,
+        warmup: WarmupHistory | None = None,
     ) -> None:
         levers = {arm.lever for arm in arms}
         if levers != set(ALTERNATION_LEVERS):
@@ -509,7 +599,7 @@ class AlternationScheduler(_BaselineScheduler):
             expected = "harness" if arm.lever == "harness" else "train"
             if arm.move.kind != expected:
                 raise ContractError(f"arm {arm.name} on the {arm.lever} lever must be a {expected} move")
-        super().__init__(arms, seed=seed, budget=budget, admit_by_expected_cost=admit_by_expected_cost)
+        super().__init__(arms, seed=seed, budget=budget, admit_by_expected_cost=admit_by_expected_cost, warmup=warmup)
         self._plan = alternation_plan(arms, seed)
 
     @property
@@ -538,9 +628,10 @@ class UCBScheduler(_BaselineScheduler):
         c: float = UCB1_C,
         budget: CampaignBudget | None = None,
         admit_by_expected_cost: bool = False,
+        warmup: WarmupHistory | None = None,
     ) -> None:
         require(math.isfinite(c) and c >= 0, f"the exploration constant must be finite and >= 0, got {c}")
-        super().__init__(arms, seed=seed, budget=budget, admit_by_expected_cost=admit_by_expected_cost)
+        super().__init__(arms, seed=seed, budget=budget, admit_by_expected_cost=admit_by_expected_cost, warmup=warmup)
         self._c = c
         self._unit: BudgetUnit = budget.unit if budget is not None else "usd"
         self._order = shuffled_arms(arms, seed)
@@ -551,7 +642,7 @@ class UCBScheduler(_BaselineScheduler):
         return self._order
 
     def _choose(self, usable: Callable[[str], bool]) -> str | None:
-        return ucb_choice(self._tallies, self._order, self._c, usable, self._unit)
+        return ucb_choice(merged(self._prior, self._tallies), self._order, self._c, usable, self._unit)
 
     def export_state(self) -> Mapping[str, object]:
         return {**super().export_state(), "c": self._c}
@@ -562,3 +653,52 @@ class UCBScheduler(_BaselineScheduler):
                 f"the state is for exploration constant {state.get('c')!r}, but this one has {self._c}"
             )
         super().restore_state(state)
+
+
+class CheapestScheduler(_BaselineScheduler):
+    """Always takes the usable arm with the lowest expected cost, from a warm-up history (:func:`cheapest_choice`).
+
+    The estimate is each arm's mean warm-up cost per move that ran, in the
+    budget's unit (dollars without a budget), fixed when the scheduler is
+    built: the run's own costs never change it. A warm-up is required, and
+    every arm must have a known estimate (:func:`cost_estimates`).
+    Keep-current is not an arm. ``admit_by_expected_cost`` uses the same
+    estimate.
+    """
+
+    name = "cheapest"
+
+    def __init__(
+        self,
+        arms: Sequence[Arm],
+        *,
+        warmup: WarmupHistory | None,
+        seed: int = 0,
+        budget: CampaignBudget | None = None,
+        admit_by_expected_cost: bool = False,
+    ) -> None:
+        if warmup is None:
+            raise ContractError("always-cheapest estimates each arm's cost from a warm-up history, and has none")
+        super().__init__(arms, seed=seed, budget=budget, admit_by_expected_cost=admit_by_expected_cost, warmup=warmup)
+        self._unit: BudgetUnit = budget.unit if budget is not None else "usd"
+        self._order = shuffled_arms(arms, seed)
+        self._estimates = cost_estimates(self._prior, self._unit)
+
+    @property
+    def order(self) -> tuple[str, ...]:
+        """The arms in their seeded order, which ties go by."""
+        return self._order
+
+    @property
+    def estimates(self) -> Mapping[str, float]:
+        """Each arm's expected cost in the budget's unit."""
+        return dict(self._estimates)
+
+    def _fits(self) -> Callable[[str], bool] | None:
+        if not self._admit_by_expected_cost or self._budget is None:
+            return None
+        left = self._budget.limit - spent(self._tallies, self._budget.unit)
+        return lambda name: self._estimates[name] <= left
+
+    def _choose(self, usable: Callable[[str], bool]) -> str | None:
+        return cheapest_choice(self._estimates, self._order, usable)

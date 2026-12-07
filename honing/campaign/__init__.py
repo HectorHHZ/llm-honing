@@ -5,7 +5,13 @@ import time.
 """
 
 from honing.campaign import rules
-from honing.campaign.baselines import AlternationScheduler, Arm, RoundRobinScheduler, UCBScheduler
+from honing.campaign.baselines import (
+    AlternationScheduler,
+    Arm,
+    CheapestScheduler,
+    RoundRobinScheduler,
+    UCBScheduler,
+)
 from honing.campaign.campaign import (
     Campaign,
     CampaignDefaults,
@@ -14,18 +20,22 @@ from honing.campaign.campaign import (
     StepOutcome,
 )
 from honing.campaign.scheduler import ScriptedScheduler, restore_scheduler
+from honing.campaign.warmup import WarmupHistory, load_warmup
 
 __all__ = [
     "AlternationScheduler",
     "Arm",
     "Campaign",
     "CampaignDefaults",
+    "CheapestScheduler",
     "CompressionComponents",
     "HarnessComponents",
     "RoundRobinScheduler",
     "ScriptedScheduler",
     "StepOutcome",
     "UCBScheduler",
+    "WarmupHistory",
+    "load_warmup",
     "restore_scheduler",
     "rules",
 ]
