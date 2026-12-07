@@ -27,6 +27,12 @@ explain what the model, harness and engine each supply. Each game link above
 opens its research scope. The [public Tank War site](integrations/tank-war-challenge/README.md#research-scope)
 is a separate configuration of Tank War.
 
+The new game demos below use one selected video per game. Click a preview
+image to play its video. Captions explain what the model chooses and what the harness
+executes. The [full demo catalog](https://github.com/HectorHHZ/llm-honing/blob/9e229a881c05932f41a8a32561fb9bddb2889edb/docs/demos/README.md) has 18 runs, including
+controls and other harness versions; its archive links require access to
+the source Hugging Face collection.
+
 ### Strategy
 
 #### Red Alert 2
@@ -69,6 +75,81 @@ on the model server; the browser needs no GPU.
 game, the arena, the headless rounds, and the controller changes that made
 version 4.
 
+#### Hurrican
+
+[![Play the Hurrican demo](docs/demos/featured/17-hurrican.jpg)](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/17-hurrican.mp4)
+
+[Play 8-second demo](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/17-hurrican.mp4) · [Run details](https://github.com/HectorHHZ/llm-honing/blob/9e229a881c05932f41a8a32561fb9bddb2889edb/docs/demos/README.md#17-hurrican-shooting-in-place)
+
+In this 8-second connection demo, Laya selects `shoot` on all 12
+decisions. The native game fires the shots while the player stays at the
+starting position.
+
+#### Taisei
+
+[![Play the Taisei demo](docs/demos/featured/18-taisei.jpg)](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/18-taisei.mp4)
+
+[Play 6-second demo](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/18-taisei.mp4) · [Run details](https://github.com/HectorHHZ/llm-honing/blob/9e229a881c05932f41a8a32561fb9bddb2889edb/docs/demos/README.md#18-taisei-three-moves-up)
+
+Laya selects three upward moves in this 6-second connection demo. The
+controller holds fire and focus throughout, so shooting is automatic.
+The player reaches the top of the screen without losing a life.
+
+### Platformers
+
+#### Hollow Knight (ForestDango)
+
+[![Play the Hollow Knight (ForestDango) demo](docs/demos/featured/02-hollow-knight-false-knight-laya.jpg)](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/02-hollow-knight-false-knight-laya.mp4)
+
+[Play 39-second demo](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/02-hollow-knight-false-knight-laya.mp4) · [Run details](https://github.com/HectorHHZ/llm-honing/blob/9e229a881c05932f41a8a32561fb9bddb2889edb/docs/demos/README.md#2-behaviour-menu-laya-beats-the-false-knight)
+
+Laya defeats the False Knight without taking a hit. It makes nine choices
+from a behaviour menu; the harness executes movement, attacks and reflexes.
+A control that always picks the first option also wins this fight. This
+39-second cut runs at 2x speed and starts inside the boss arena.
+
+#### Hollow Knight imitation
+
+[![Play the Hollow Knight imitation demo](docs/demos/featured/11-hk-imitation-two-levels.jpg)](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/11-hk-imitation-two-levels.mp4)
+
+[Play 75-second demo](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/11-hk-imitation-two-levels.mp4) · [Run details](https://github.com/HectorHHZ/llm-honing/blob/9e229a881c05932f41a8a32561fb9bddb2889edb/docs/demos/README.md#11-behaviour-menu-laya-clears-both-levels-in-one-run)
+
+Laya clears both levels without a death in 47 behaviour choices. Harness v8
+executes the jumps, strikes and hazard avoidance. A first-option control
+also clears both levels. The 75-second cut keeps the full run, with normal
+stretches at 2x and waits at 8x.
+
+#### hallowdale
+
+[![Play the hallowdale demo](docs/demos/featured/13-hallowdale-behaviour-menu.jpg)](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/13-hallowdale-behaviour-menu.mp4)
+
+[Play 30-second demo](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/13-hallowdale-behaviour-menu.mp4) · [Run details](https://github.com/HectorHHZ/llm-honing/blob/9e229a881c05932f41a8a32561fb9bddb2889edb/docs/demos/README.md#13-behaviour-menu-laya-gets-through-five-doors-to-the-cave)
+
+Laya selects behaviours from harness v8h and passes five doors into the
+cave of Dean's Pass with full health. It later stops at a dead end. The
+30-second cut speeds up play and removes later repeated decisions.
+
+#### VVVVVV
+
+[![Play the VVVVVV demo](docs/demos/featured/14-vvvvvv-exp0-clean-attempt.jpg)](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/14-vvvvvv-exp0-clean-attempt.mp4)
+
+[Play 15-second demo](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/14-vvvvvv-exp0-clean-attempt.mp4) · [Run details](https://github.com/HectorHHZ/llm-honing/blob/9e229a881c05932f41a8a32561fb9bddb2889edb/docs/demos/README.md#14-an-exp-0-attempt-laya-flips-gravity-past-the-spike-room)
+
+Laya selects native movement and gravity-flip inputs. It crosses the
+Conundrum spike room after three deaths and 71 decisions. This selected
+Exp 0 control reaches its local goal. The 15-second cut shows play at 3x
+speed and a result card.
+
+#### Celeste Classic
+
+[![Play the Celeste Classic demo](docs/demos/featured/16-celeste-classic.jpg)](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/16-celeste-classic.mp4)
+
+[Play 8-second demo](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/16-celeste-classic.mp4) · [Run details](https://github.com/HectorHHZ/llm-honing/blob/9e229a881c05932f41a8a32561fb9bddb2889edb/docs/demos/README.md#16-celeste-classic-one-dash)
+
+This 8-second connection demo uses the 2015 game's C source port. Laya
+selects `dash_up` on all 20 decisions. Only the first press produces a dash.
+The run does not clear the room.
+
 ### Roguelikes
 
 #### Brogue CE
@@ -85,19 +166,38 @@ browser play, and a headless runner for deterministic action replay.
 
 #### REA-Issac
 
+https://github.com/user-attachments/assets/ad823152-6963-46f9-8738-bbaf5943646f
+
+This 36-second video shows the selected Kev-4B pilot on seed 67. The model
+chooses combat inputs and the next door; code follows the chosen door.
+The experimental adapter is in [PR #286](https://github.com/HectorHHZ/llm-honing/pull/286).
+The pilot won 3 of 8 evaluated games. This selected clip does not measure
+an average win rate.
+
 [`integrations/rea_issac/`](integrations/rea_issac/README.md) adds an independent
 Isaac-inspired room-combat simulation informed by REA resource analysis. It has
 a real-time browser UI, deterministic action replay, a rule baseline, and the
 same typed model interface with seeded tasks and boss-defeat grading. The CPU
 engine needs only the Python standard library. It is not the original Isaac
-engine and includes no original game assets. Model integration is checked with
-a local protocol stand-in; no model performance result is claimed yet.
+engine and includes no original game assets. The main-branch integration
+uses a protocol stand-in for its checks; the Kev-4B pilot above uses a
+separate experimental adapter.
 
 #### Ember Vault
 
 [`integrations/ember-vault/`](integrations/ember-vault/README.md) adds an original
 top-down action roguelike with seeded vaults, a playable browser UI, a rule
 controller and deterministic action replay.
+
+#### Soul Knight student project
+
+[![Play the Soul Knight student project demo](docs/demos/featured/15-soul-knight.jpg)](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/15-soul-knight.mp4)
+
+[Play 12-second demo](https://huggingface.co/datasets/honinglab/readme-demos/resolve/main/videos/15-soul-knight.mp4) · [Run details](https://github.com/HectorHHZ/llm-honing/blob/9e229a881c05932f41a8a32561fb9bddb2889edb/docs/demos/README.md#15-soul-knight-student-project-three-answers-per-decision)
+
+Laya chooses movement, a button and aim at each decision. In this
+12-second connection demo it walks along a wall and uses a skill. It does
+not attack; combat performance has not been demonstrated by this run.
 
 ### Survival and puzzle
 
