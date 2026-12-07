@@ -57,6 +57,9 @@ def score(index: list[dict[str, Any]], replies: list[dict[str, Any]]) -> dict[st
         cost = reply.get("cost_usd")
         if cost is not None and (type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0):
             raise ValueError("diagnosis cost must be a nonnegative finite number or null")
+        confidence = reply.get("confidence")
+        if confidence is not None and (type(confidence) not in (int, float) or not 0 <= confidence <= 1):
+            raise ValueError("diagnosis confidence must be a probability or null")
         found[key] = reply
     if set(found) != expected:
         raise ValueError("one saved diagnosis per episode and mode is required")
@@ -65,11 +68,18 @@ def score(index: list[dict[str, Any]], replies: list[dict[str, Any]]) -> dict[st
         selected = [found[row["episode_id"], mode] for row in index]
         pairs = [(row["verified_component"], reply["label"]) for row, reply in zip(index, selected, strict=True)]
         costs = [reply["cost_usd"] for reply in selected if reply.get("cost_usd") is not None]
+        confidence_errors = [
+            (reply["confidence"] - int(actual == predicted)) ** 2
+            for (actual, predicted), reply in zip(pairs, selected, strict=True)
+            if actual is not None and predicted != "abstain" and reply.get("confidence") is not None
+        ]
         results[mode] = {
             **_metrics(pairs),
             "known_cost_usd": sum(costs),
             "diagnoses_with_known_cost": len(costs),
             "total_cost_usd": sum(costs) if len(costs) == len(selected) else None,
+            "brier_on_asserted_verified_cases": mean(confidence_errors) if confidence_errors else None,
+            "brier_case_count": len(confidence_errors),
         }
     groups: dict[str, list[int]] = defaultdict(list)
     for row in index:

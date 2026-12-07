@@ -23,6 +23,7 @@ from honing.backends.rea_issac_agent.faults import (
     verify_clean_baseline,
 )
 from honing.backends.rea_issac_agent.match import audit_agent_run, run_agent_match
+from honing.core import HarnessSpec
 
 PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parents[2]
@@ -56,6 +57,29 @@ def _rows(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
+def cleared_combat_room(run: Path) -> bool:
+    """Require a native clear event outside the starting room and a recorded kill."""
+    if _read(run / "result.json")["kills"] < 1:
+        return False
+    steps = _rows(run / "steps.jsonl")
+    starting_room = steps[0]["observation"]["room"]["id"]
+    return any(
+        event["kind"] == "clear" and event["room"] != starting_room
+        for step in steps
+        for event in step["observation"]["events"]
+    )
+
+
+def _verify_preflight(output: Path) -> None:
+    receipt = _read(output / "preflight_receipt.json")
+    path = Path(receipt["path"])
+    if len(path.parts) != 2 or path.parts[0] != "preflight_attempts" or not path.name.isdecimal():
+        raise ValueError("unexpected preflight attempt path")
+    run = output / path
+    if receipt["outcome"] != _read(run / "result.json") or not receipt["passed"] or not cleared_combat_room(run):
+        raise ValueError("clean model did not clear a combat room in the documented seed 8001 preflight")
+
+
 def _files(root: Path) -> dict[str, str]:
     hashes = {}
     for path in sorted(root.rglob("*")):
@@ -72,7 +96,10 @@ def _files(root: Path) -> dict[str, str]:
 
 
 def _attest(client: DecisionClient, sha: str) -> None:
-    metadata = client.health()["metadata"]
+    _attest_metadata(client.health()["metadata"], sha)
+
+
+def _attest_metadata(metadata: dict[str, Any], sha: str) -> None:
     if metadata.get("revision") != sha or metadata.get("weightsSha256") != sha:
         raise ValueError("NanoJev service did not attest the fixed checkpoint")
 
@@ -85,9 +112,7 @@ def _probability_delta(before: dict[str, Any], after: dict[str, Any]) -> float:
     )
 
 
-def _evidence(
-    run: Path, arm: str, clean: DecisionClient, original: DecisionClient, clean_move: str
-) -> dict[str, Any]:
+def _evidence(run: Path, arm: str, clean: DecisionClient, original: DecisionClient, clean_move: str) -> dict[str, Any]:
     # The match writer audits before it returns. Recheck while building independent label evidence.
     audit = audit_agent_run(run)
     decisions = _rows(run / "decisions.jsonl")
@@ -180,6 +205,42 @@ def _source() -> str:
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
 
 
+def _run_preflight(
+    output: Path, client: DecisionClient, clean_sha: str, clean_spec: HarnessSpec, frozen: dict[str, Any]
+) -> None:
+    if not (output / "preflight_receipt.json").exists():
+        attempts = output / "preflight_attempts"
+        attempts.mkdir(exist_ok=True)
+        smoke = attempts / str(len(list(attempts.iterdir())) + 1)
+        _attest(client, clean_sha)
+        result = run_agent_match(
+            ReaIssacScenario(8001, MAX_TICKS, frozen["decision_frames"]),
+            smoke,
+            clean_spec,
+            decision_server=client.base_url,
+            policy_checksum=clean_sha,
+            controller_mode=frozen["controller_mode"],
+        )
+        _attest_metadata(_read(smoke / "manifest.json")["model"]["metadata"], clean_sha)
+        _attest(client, clean_sha)
+        _write(
+            output / "preflight_receipt.json",
+            {"passed": cleared_combat_room(smoke), "outcome": result, "path": smoke.relative_to(output).as_posix()},
+        )
+    _verify_preflight(output)
+
+
+def preflight(output: Path, clean_url: str) -> dict[str, Any]:
+    """Run only the clean qualification episode and retain the native result."""
+    source = _source()
+    frozen = verify_clean_baseline()
+    clean_sha = frozen["checkpoint_sha256"]
+    output.mkdir(parents=True, exist_ok=False)
+    _write(output / "protocol.json", {"code_commit": source, "clean_weights": clean_sha, "seed": 8001})
+    _run_preflight(output, DecisionClient(clean_url), clean_sha, seed_harness(PACKAGE), frozen)
+    return _read(output / "preflight_receipt.json")
+
+
 def collect(output: Path, clean_url: str, fault_url: str, *, resume: bool = False) -> dict[str, Any]:
     """Record a bounded attempt pool, retaining rejected groups and raw audit evidence."""
     source = _source()
@@ -227,26 +288,7 @@ def collect(output: Path, clean_url: str, fault_url: str, *, resume: bool = Fals
         attempts = []
         _write(output / "protocol.json", protocol)
         _write(output / "attempts.json", attempts)
-    smoke_receipt = output / "preflight_receipt.json"
-    if not smoke_receipt.exists():
-        smoke_attempts = output / "preflight_attempts"
-        smoke_attempts.mkdir(exist_ok=True)
-        smoke = smoke_attempts / str(len(list(smoke_attempts.iterdir())) + 1)
-        result = run_agent_match(
-            ReaIssacScenario(8001, MAX_TICKS, frozen["decision_frames"]),
-            smoke,
-            clean_spec,
-            decision_server=clients["clean"].base_url,
-            policy_checksum=clean_sha,
-            controller_mode=mode,
-        )
-        _attest(clients["clean"], clean_sha)
-        _write(
-            smoke_receipt,
-            {"passed": result["rooms_cleared"] > 0, "outcome": result, "path": smoke.relative_to(output).as_posix()},
-        )
-    if not _read(smoke_receipt)["passed"]:
-        raise ValueError("clean model did not clear a room in the documented seed 8001 preflight")
+    _run_preflight(output, clients["clean"], clean_sha, clean_spec, frozen)
     started = {(attempt["seed"], attempt["arm"]) for attempt in attempts}
     for seed in SEEDS:
         for arm in FAULTS:
@@ -279,6 +321,7 @@ def collect(output: Path, clean_url: str, fault_url: str, *, resume: bool = Fals
                 controller_mode=mode,
                 controller_fault=CONTROLLER_SWAP_MOVE_AXES if arm == "controller" else None,
             )
+            _attest_metadata(_read(output / run / "manifest.json")["model"]["metadata"], sha)
             evidence = _evidence(output / run, arm, clients["clean"], client, clean_move)
             _attest(client, sha)
             _attest(clients["clean"], clean_sha)
@@ -312,8 +355,7 @@ def verify(output: Path) -> dict[str, Any]:
         raise ValueError("collection file list or hashes differ")
     if _read(output / "protocol.json")["format"] != FORMAT:
         raise ValueError("unsupported collection format")
-    if not _read(output / "preflight_receipt.json")["passed"]:
-        raise ValueError("clean model preflight was not verified")
+    _verify_preflight(output)
     attempts = _read(output / "attempts.json")
     terminal = {"eligible", "excluded"}
     if len(attempts) != len(SEEDS) * len(FAULTS) or any(row["status"] not in terminal for row in attempts):
@@ -327,6 +369,7 @@ def verify(output: Path) -> dict[str, Any]:
     for row in index:
         run = output / row["path"]
         manifest = _read(run / "manifest.json")
+        _attest_metadata(manifest["model"]["metadata"], row["weights_sha256"])
         if (
             manifest["scenario"]["seed"] != row["seed"]
             or manifest["spec_id"] != row["harness_spec_id"]
@@ -348,6 +391,9 @@ def verify(output: Path) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
+    smoke = subcommands.add_parser("preflight")
+    smoke.add_argument("--out", type=Path, required=True)
+    smoke.add_argument("--clean-server", required=True)
     runner = subcommands.add_parser("collect")
     runner.add_argument("--out", type=Path, required=True)
     runner.add_argument("--clean-server", required=True)
@@ -356,7 +402,9 @@ def main() -> None:
     checker = subcommands.add_parser("verify")
     checker.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    if args.command == "collect":
+    if args.command == "preflight":
+        result = preflight(args.out, args.clean_server)
+    elif args.command == "collect":
         result = collect(args.out, args.clean_server, args.fault_server, resume=args.resume)
     else:
         result = verify(args.out)
