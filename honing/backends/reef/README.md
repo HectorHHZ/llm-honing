@@ -183,6 +183,28 @@ consumed. Reef then ends the job with nothing published.
   a move the gate rejects never trains again, even after a restart.
 - How many episodes a batch holds is Reef's `pipeline.sample2job.job_samples`.
 
+## Labels
+
+`labels.py` defines labels (#259, point 5): an episode's score, user
+feedback, a System 2 diagnosis (#172) and a corrected action (#177), each a
+record of its own that names the record it labels and never changes it.
+
+- A label has a kind, a source (`grader`, `user`, `system2`, `teacher`), a
+  producer (which teacher, which diagnoser model and prompt, which person), a
+  split and a revision. Revisions count from 1 for each target, kind and
+  source. A new one is a new record, the newest wins on read (`current`), and
+  the older ones stay.
+- The record id comes from the target, kind, source and revision, so Reef
+  refuses a second writer of the same revision (409).
+- `val` and `heldout` labels are gold: `for_training` and `for_diagnoser`
+  leave them out.
+- A label is an inference record that no report references. Honing's recipe
+  never holds it, and Reef keeps it, consumed or not, until its record budget
+  (20 GiB by default) runs out.
+
+`labelstore.py` reads a label's revisions by id from Reef's audit read and
+appends the next one. A resend of the newest revision writes nothing.
+
 ## Chat calls through Reef
 
 `chat.py` (#224) sends chat calls through Reef, which records each one
@@ -266,4 +288,6 @@ own table in `integrations/reef/README.md`.
 | `provider.py`, `ReefDataProvider` | [`JobStatus`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/train/component.py#L249), [`JobLoop.poll`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/train/jobs.py#L285) | Honing, not a Reef trainer, consumes the job data, and the job ends with no checkpoint |
 | `provider.py`, `decisions_from_job` | [`JobData`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/core/job_data.py#L182), [`TrajectorySample`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/core/job_data.py#L25) | Reads the spooled JSON, since Honing never imports `reef`, and builds each step as `decision_from_row` builds a row |
 | `tank.py`, `run_records`, and `scripts/reef/import_tank_runs.py` | reef-client's [`import_records_file`](https://github.com/Human-Agent-Society/reef-client/blob/91af039292daa7392142b20a693a8dbf3e31cad3/reef_client/record_import.py#L123) | Makes the records of rounds played before recording, each report scored as `TankGrader` scores the round |
-| `tests/fakes/reef.py`, `FakeReef` | [`import_records`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/api/request_handling.py#L106), [`accept_records`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/control/dispatcher.py#L1022), [`RecordStore`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/storage/scenario/records.py#L54) | The import and report routes; no report type, recipe, storage or training |
+| `labels.py`, `Label` | [`AgentRecord`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/core/records_types.py#L49), [`RecordRetention`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/storage/scenario/records.py#L37) | A label is an inference record with no model call, and its id is derived from what it labels and its revision |
+| `labelstore.py`, `read_labels`, `append_label` | [`read_record`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/control/scenario/history.py#L42) through [`GET /reef/scenarios/{scenario}/records/{id}`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/api/routes/scenarios.py#L92), [`import_records`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/api/request_handling.py#L106) | Reads by derived id, not by listing, and takes the next revision when another writer took one first |
+| `tests/fakes/reef.py`, `FakeReef` | [`import_records`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/api/request_handling.py#L106), [`accept_records`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/control/dispatcher.py#L1022), [`RecordStore`](https://github.com/Human-Agent-Society/reef/blob/bc8c15081bfdbd2ea0a4ceacc045545f020da668/reef/storage/scenario/records.py#L54) | The import and report routes and the audit read of one record; no report type, recipe, storage or training |

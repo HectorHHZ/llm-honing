@@ -1,4 +1,5 @@
-"""Stands in for Reef's record import route, ``POST /reef/records/batch``, and its report route, ``POST /reef/report``.
+"""Stands in for Reef's record import route, ``POST /reef/records/batch``, its report route, ``POST /reef/report``,
+and its audit read of one record, ``GET /reef/scenarios/{scenario}/records/{id}``.
 
 Follows Reef's ``import_records`` (reef/api/request_handling.py), ``accept_records``
 (reef/control/dispatcher.py) and ``RecordStore`` (reef/storage/scenario/records.py),
@@ -20,7 +21,8 @@ Reef bc8c150:
 
 ``down`` makes every request a 503, as an overloaded Reef answers, and ``answer`` makes it
 that status instead (401 for a wrong token, 404 for a wrong URL). Payloads are compared
-and returned as stored, with no key sorting.
+and returned as stored, with no key sorting. The audit read answers a stored record's id, type and payload, or a
+404 with Reef's message (``record_detail``, reef/api/routes/scenarios.py).
 
 The report route follows Reef's ``accept_typed`` (reef/api/routes/records.py),
 ``ReportPayload`` (reef/api/wire.py) and ``validate_record`` (reef/control/ingest.py),
@@ -99,6 +101,25 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        parts = self.path.split("/")
+        scenario, records, record_id = (
+            parts[3:6] if len(parts) == 6 and parts[1:3] == ["reef", "scenarios"] else ("",) * 3
+        )
+        with self.server.lock:
+            if self.server.answer is not None or self.server.down:
+                status = self.server.answer or HTTPStatus.SERVICE_UNAVAILABLE
+                self._send(status, {"error": f"answering {int(status)}"})
+                return
+            stored = self.server.records.get((scenario, record_id)) if records == "records" else None
+        if stored is None:
+            self._send(
+                HTTPStatus.NOT_FOUND,
+                {"error": "Trace body is unavailable. It may have expired or never been retained."},
+            )
+            return
+        self._send(HTTPStatus.OK, {"agent_record_id": record_id, "request_type": stored[0], "payload": stored[1]})
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)

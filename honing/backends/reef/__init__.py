@@ -6,12 +6,14 @@ extra) or Reef's OpenAI-compatible routes, and never imports ``reef`` itself.
 See ``README.md`` here for the record format and the Reef code each module
 follows.
 
-``recorder`` (the decision server's recorder, #223) and ``reporter`` (the
-grader's reports, #225) import ``reef_client``, so they are not imported here:
-import ``honing.backends.reef.recorder`` or ``.reporter`` itself.
+``recorder`` (the decision server's recorder, #223), ``reporter`` (the
+grader's reports, #225) and ``labelstore`` (#259) import ``reef_client``, so
+they are not imported here: import ``honing.backends.reef.recorder``,
+``.reporter`` or ``.labelstore`` itself.
 """
 
 from honing.backends.reef.chat import ReefChatRoute, chat_model
+from honing.backends.reef.labels import Label, current, for_diagnoser, for_training, label_record_id
 from honing.backends.reef.provider import JOB_FORMAT, JOB_VERSION, ReefDataProvider, decisions_from_job
 from honing.backends.reef.records import (
     DECISION_FORMAT,
@@ -40,13 +42,18 @@ __all__ = [
     "TAG_HEADER_PREFIX",
     "TAG_NAMES",
     "EpisodeReport",
+    "Label",
     "RecordedDecision",
     "ReefChatRoute",
     "ReefDataProvider",
     "batches",
     "chat_model",
+    "current",
     "decision_record_id",
     "decisions_from_job",
     "episode_report_id",
+    "for_diagnoser",
+    "for_training",
+    "label_record_id",
     "tag_headers",
 ]
