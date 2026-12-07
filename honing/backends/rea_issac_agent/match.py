@@ -22,6 +22,7 @@ from honing.backends.rea_issac_agent.ascii_observation_ablation import (
     PROFILES,
     render_ablation_request,
 )
+from honing.backends.rea_issac_agent.checkpoint import FILES, REVISION
 from honing.backends.rea_issac_agent.controller import MODEL_DOOR_CHOICE, AgentController
 from honing.core import HarnessSpec
 
@@ -162,10 +163,27 @@ def _action_reply(request: dict[str, Any], action: dict[str, Any]) -> dict[str, 
     )
 
 
-@contextmanager
-def _agent_server(upstream: DecisionClient, records: Path, profile: str) -> Iterator[str]:
-    controller = AgentController()
+def _checked_health(upstream: DecisionClient, expected_revision: str) -> dict[str, Any]:
     health = upstream.health()
+    metadata = health.get("metadata", {})
+    if metadata.get("revision") != expected_revision or metadata.get("weightsSha256") != expected_revision:
+        raise ValueError("decision service is not serving the expected Kev checkpoint")
+    if expected_revision == REVISION:
+        path = metadata.get("path")
+        if not isinstance(path, str):
+            raise ValueError("baseline decision service did not report its checkpoint path")
+        digest = hashlib.sha256((Path(path) / "adapter_config.json").read_bytes()).hexdigest()
+        if digest != FILES["adapter_config.json"]:
+            raise ValueError("baseline adapter_config.json changed")
+    return health
+
+
+@contextmanager
+def _agent_server(
+    upstream: DecisionClient, records: Path, profile: str, revision: str
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    controller = AgentController()
+    health = _checked_health(upstream, revision)
     active_door: dict[str, Any] | None = None
     previous: dict[str, Any] | None = None
 
@@ -267,7 +285,7 @@ def _agent_server(upstream: DecisionClient, records: Path, profile: str) -> Iter
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}"
+        yield f"http://127.0.0.1:{server.server_port}", health
     finally:
         server.shutdown()
         server.server_close()
@@ -287,8 +305,13 @@ def run_agent_match(
     if observation_profile not in PROFILES:
         raise ValueError("unknown observation profile")
     upstream = DecisionClient(decision_server)
-    with _agent_server(upstream, out / "agent_decisions.jsonl", observation_profile) as proxy:
+    with _agent_server(upstream, out / "agent_decisions.jsonl", observation_profile, policy_checksum) as (
+        proxy,
+        health,
+    ):
         result = run_match(scenario, out, spec, policy="model", decision_server=proxy, policy_checksum=policy_checksum)
+    if _checked_health(upstream, policy_checksum) != health:
+        raise ValueError("decision service changed during the episode")
     records_path = out / "agent_decisions.jsonl"
     metadata = {
         "format": FORMAT,
@@ -296,6 +319,8 @@ def run_agent_match(
         "observation_profile": observation_profile,
         "controller_sha256": hashlib.sha256((Path(__file__).parent / "controller.py").read_bytes()).hexdigest(),
         "observation_renderer_sha256": _renderer_checksum(observation_profile),
+        "served_model": health,
+        "adapter_config_sha256": FILES["adapter_config.json"] if policy_checksum == REVISION else None,
         "agent_decisions_sha256": hashlib.sha256(records_path.read_bytes()).hexdigest(),
         "commit_doors": True,
         "upstream_model_calls": sum(
@@ -311,6 +336,7 @@ def audit_agent_run(out: Path) -> dict[str, Any]:
     """Replay the game and reconstruct every model request and controller action."""
     audit_run(out)
     metadata = json.loads((out / "agent.json").read_text())
+    manifest = json.loads((out / "manifest.json").read_text())
     records_path = out / "agent_decisions.jsonl"
     if (
         metadata["format"] != FORMAT
@@ -321,6 +347,13 @@ def audit_agent_run(out: Path) -> dict[str, Any]:
         != hashlib.sha256((Path(__file__).parent / "controller.py").read_bytes()).hexdigest()
         or metadata["observation_renderer_sha256"] != _renderer_checksum(metadata["observation_profile"])
         or metadata["agent_decisions_sha256"] != hashlib.sha256(records_path.read_bytes()).hexdigest()
+        or metadata["served_model"] != manifest["model"]
+        or metadata["served_model"]["metadata"].get("weightsSha256") != manifest["policy_checksum"]
+        or metadata["served_model"]["metadata"].get("revision") != manifest["policy_checksum"]
+        or (
+            metadata["served_model"]["metadata"].get("weightsSha256") == REVISION
+            and metadata["adapter_config_sha256"] != FILES["adapter_config.json"]
+        )
     ):
         raise ValueError("agent metadata changed")
     controller = AgentController()

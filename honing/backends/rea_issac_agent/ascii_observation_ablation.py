@@ -102,8 +102,10 @@ def render_ablation_request(
         end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("Room detail view"))
         del lines[start:end]
     if profile in (BOSS_FOOTPRINT, COMBINED, TWO_MAP_FOOTPRINT):
-        labels = ("Room detail view",) if profile == TWO_MAP_FOOTPRINT else (
-            "Whole room view", "Room detail view" if profile == COMBINED else "Nearby room view"
+        labels = (
+            ("Room detail view",)
+            if profile == TWO_MAP_FOOTPRINT
+            else ("Whole room view", "Room detail view" if profile == COMBINED else "Nearby room view")
         )
         for label in labels:
             start = next(i for i, line in enumerate(lines) if line.startswith(label))
