@@ -466,8 +466,9 @@ async def _stop_agent(sandbox: AgentSandbox) -> int:
     the image (procps); without them the listing would come back empty and the agent
     would pass for stopped while it still writes, so their absence raises.
 
-    An enroot sandbox has one user, so ``pkill -u agent`` would match its pid 1 too;
-    it kills everything in its pid namespace but that instead (``stop_agent``).
+    In an enroot sandbox every process is the caller's on the host, the agent's and its pid 1
+    alike, so ``pkill -u agent`` would match its pid 1 too; it kills everything in its pid
+    namespace but that instead (``stop_agent``), counting the agent's processes only.
     """
     if isinstance(sandbox, EnrootSandbox):
         try:
