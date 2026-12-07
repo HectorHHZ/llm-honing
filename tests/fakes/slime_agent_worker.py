@@ -21,6 +21,9 @@ writes ``result.json``; it also records the environment it saw and its argv in
     Start a child that ignores SIGTERM and records its pid in ``child.pid``, to check it is killed too.
 ``ignore_term``
     Ignore SIGTERM, so only SIGKILL stops it.
+``init``
+    For an enroot episode: start a stand-in for the sandbox's init outside the worker's group,
+    listed under ``$FAKE_PROC`` (see ``_enroot_state``), its pid in ``init.pid``.
 """
 
 from __future__ import annotations
@@ -34,7 +37,27 @@ import sys
 import time
 from pathlib import Path
 
+from honing.backends.enroot.sandbox import INIT as ENROOT_INIT
 from honing.backends.slime import agent_episode as worker
+
+
+def _enroot_state(directory: Path, sandbox_id: str, knobs: dict[str, object]) -> dict[str, object]:
+    """An enroot sandbox's state: its runtime directory, and with ``init``, an init the worker's group kill misses.
+
+    The init is a ``sleep`` in a session of its own, listed under ``$FAKE_PROC`` with the
+    real init's command line, so only the runner's search by sandbox id can find and kill it.
+    """
+    enroot_dir = directory / "enroot-fake"
+    enroot_dir.mkdir()
+    if knobs.get("init"):
+        init = subprocess.Popen(["sleep", "600"], start_new_session=True)
+        entry = Path(os.environ["FAKE_PROC"]) / str(init.pid)
+        entry.mkdir(parents=True)
+        argv = [b"bash", b"-c", ENROOT_INIT.encode(), sandbox_id.encode(), b"600"]
+        (entry / "cmdline").write_bytes(b"\0".join(argv) + b"\0")
+        (entry / "status").write_text(f"NSpid:\t{init.pid}\t1\n")
+        (directory / "init.pid").write_text(str(init.pid))
+    return {"runtime": worker.RUNTIME_ENROOT, "sandbox_id": sandbox_id, "enroot_dir": str(enroot_dir)}
 
 
 def main(argv: list[str]) -> int:
@@ -45,11 +68,13 @@ def main(argv: list[str]) -> int:
     if knobs.get("ignore_term"):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     restricted = episode.network == worker.NETWORK_RESTRICTED
-    state = {
+    state: dict[str, object] = {
         "sandbox_id": f"{episode.name_prefix}-fake",
         "proxy_id": f"{episode.name_prefix}-fake-proxy" if restricted else None,
         "network": f"{episode.name_prefix}-fake-net" if restricted else None,
     }
+    if episode.runtime == worker.RUNTIME_ENROOT:
+        state = _enroot_state(directory, f"{episode.name_prefix}-fake", knobs)
     (directory / worker.STATE_FILE).write_text(json.dumps(state))
     if knobs.get("child"):
         # It ignores SIGTERM, so only the runner's SIGKILL of the whole group stops it.

@@ -369,7 +369,10 @@ come back. The agent runs with its permission checks off, so the sandbox is what
 network reaches only the model adapter, through an egress proxy on an internal Docker network
 (`honing/backends/docker/egress.py`), and its root filesystem is read-only, with size-capped tmpfs
 mounts for what it writes. The Claude Code CLI is therefore part of the image
-(`integrations/claude-code/Dockerfile`), not installed per episode.
+(`integrations/claude-code/Dockerfile`), not installed per episode. Where no Docker daemon runs (Orchard's
+nodes), `EnrootSandbox` (`honing/backends/enroot/sandbox.py`) takes the container's place: an unprivileged enroot
+container whose init runs in pid and network namespaces of its own, so the agent cannot signal or reach anything
+outside it, with a unix socket bound read-only into it as its only way out to the adapter.
 
 ```python
 class EvolveMethod(Protocol):

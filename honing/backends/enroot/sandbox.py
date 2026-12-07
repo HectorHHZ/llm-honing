@@ -79,10 +79,12 @@ SHM = Tmpfs("/dev/shm", 64 * 2**20, 0o1777, 1024)
 # and a child the init restarts would never let it finish): it waits with ``read -t`` on a FIFO
 # it holds open and has unlinked, so nothing else can write to it. ``$0`` is the sandbox's id,
 # which is how the host finds this process.
-_INIT = (
+INIT = (
     "mkfifo /dev/shm/.honing-init && exec 3<> /dev/shm/.honing-init && rm /dev/shm/.honing-init"
     ' && end=$((SECONDS + $1)) && while [ "$SECONDS" -lt "$end" ]; do read -r -t 5 -u 3 _; done'
 )
+# sockaddr_un holds 108 bytes on Linux and 104 on macOS, the terminating NUL included.
+_SOCKET_PATH_BYTES = 100
 _READY_SECONDS = 60.0
 _READY_POLL_SECONDS = 0.1
 _STOP_SECONDS = 30.0
@@ -144,8 +146,11 @@ def init_pid(proc: Path, sandbox_id: str) -> int | None:
     """The host pid of the container's pid 1: the init whose ``$0`` is ``sandbox_id``, first in its own pid namespace.
 
     ``None`` while it does not exist yet. ``NSpid`` lists the process's pid in each
-    namespace from the host's down; the init is 1 in the innermost one.
+    namespace from the host's down; the init is 1 in the innermost one. ``None`` too
+    where there is no ``proc`` (not Linux).
     """
+    if not proc.is_dir():
+        return None
     for entry in proc.iterdir():
         if not entry.name.isdigit():
             continue
@@ -154,7 +159,7 @@ def init_pid(proc: Path, sandbox_id: str) -> int | None:
             status = (entry / "status").read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if argv[:4] != [b"bash", b"-c", _INIT.encode(), sandbox_id.encode()]:
+        if argv[:4] != [b"bash", b"-c", INIT.encode(), sandbox_id.encode()]:
             continue
         for line in status.splitlines():
             if line.startswith("NSpid:"):
@@ -289,8 +294,10 @@ class EnrootSandbox:
         self.proc = proc
         self.sandbox_id = f"{name_prefix}-{uuid.uuid4().hex}"
         self.directory = runtime_dir / self.sandbox_id
-        # A unix socket's path is limited to about 100 bytes, so the runtime directory should be short.
         self.egress_dir = self.directory / "egress"
+        socket = self.egress_dir / EGRESS_SOCKET
+        if egress is not None and len(os.fsencode(socket)) > _SOCKET_PATH_BYTES:
+            raise ValueError(f"the egress socket's path is longer than {_SOCKET_PATH_BYTES} bytes: {socket}")
         self.init_pid: int | None = None
         self._holder: asyncio.subprocess.Process | None = None
         self._forwarder: _Forwarder | None = None
@@ -327,7 +334,7 @@ class EnrootSandbox:
             "--mount-proc",
             "bash",
             "-c",
-            _INIT,
+            INIT,
             self.sandbox_id,
             str(self.lifetime_seconds),
         ]
@@ -382,8 +389,10 @@ class EnrootSandbox:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=log,
                 stderr=log,
+                # In the caller's process group, not a session of its own: a worker killed with its group
+                # (the runner's SIGKILL) takes enroot, its FUSE mounts and unshare with it, and unshare's
+                # --kill-child then ends the container.
                 env=self._enroot_env(),
-                start_new_session=True,
             )
         finally:
             log.close()
@@ -470,9 +479,10 @@ class EnrootSandbox:
             try:
                 await asyncio.wait_for(holder.wait(), _STOP_SECONDS)
             except asyncio.TimeoutError:
-                problems.append(f"enroot start did not exit in {_STOP_SECONDS:.0f}s; killed its process group")
+                problems.append(f"enroot start did not exit in {_STOP_SECONDS:.0f}s; killed it")
+                # The holder itself only: it shares the caller's process group, so a group kill would take the caller.
                 with contextlib.suppress(ProcessLookupError):
-                    os.killpg(holder.pid, signal.SIGKILL)
+                    holder.kill()
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(holder.wait(), _STOP_SECONDS)
         try:
