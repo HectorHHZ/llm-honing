@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -151,6 +152,29 @@ class FakeChatModel:
             output_tokens=len(text.split()),
             cost_usd=self._cost,
         )
+
+
+class DiagnosisChatModel:
+    """Answers every diagnosis request with one valid answer, and checks where probe results appear.
+
+    With ``expect_probes`` it refuses a request whose episode turn holds no
+    probe results, and without it one that holds any, so a run in the wrong
+    mode fails instead of passing quietly.
+    """
+
+    def __init__(self, expect_probes: bool, cause: str = "uncertain") -> None:
+        self._expect_probes = expect_probes
+        self._answer = json.dumps({"cause": cause, "confidence": 0.5, "explanation": "scripted"})
+
+    def complete(self, messages: Sequence[ChatMessage], *, max_tokens: int, temperature: float) -> ChatReply:
+        if ('"probe_results":' in messages[-1].content) != self._expect_probes:
+            raise ContractError(f"the request {'lacks' if self._expect_probes else 'holds'} probe results")
+        return ChatReply(self._answer, input_tokens=sum(len(m.content.split()) for m in messages), output_tokens=8)
+
+
+def diagnosis_chat(context: object, expect_probes: bool, cause: str = "uncertain") -> DiagnosisChatModel:
+    """The diagnoser's scripted model for ``scripts/system2/diagnose.py --chat-factory``."""
+    return DiagnosisChatModel(expect_probes, cause)
 
 
 class FakeTraceSource:

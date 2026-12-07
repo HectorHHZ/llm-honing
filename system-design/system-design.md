@@ -460,6 +460,21 @@ two were within 0.01. Requests go in batches, one request and up to the server's
 `maxBranches` more per call. The probe imports only the standard library and `honing.core`;
 `scripts/system2/probe.py` runs it on tank run directories.
 
+The diagnoser (`honing/harness/diagnosis.py`, #172) asks a fixed chat model for one
+`Diagnosis` per episode: `harness`, `weights`, `controller` or `uncertain`, a confidence,
+an explanation, and optionally the decisions it points at. `DiagnosisRun` takes an episode
+as an id and a text, such as a `render_traces` rendering, with probe results in the probe
+modes and examples in the few-shot modes (`read`, `probe`, `read+fewshot`,
+`probe+fewshot`). The caller passes the prompt and the answer's JSON Schema. The episode's
+turn is the text the shared Exp 0 runner (`integrations/_shared/exp0/diagnose.py`) gives the
+Codex CLI, so the two runners' answers compare. A malformed reply is retried once, and a
+second one is recorded as `invalid`. Every request is searched for forbidden terms before the
+first call, and a hit refuses the run. A token cap and a dollar cap stop a run, and a rerun
+skips the episodes already diagnosed. Each `DiagnosisRecord` keeps the model's settings, the
+checksums of the prompt, schema and inputs, and the tokens and dollars spent, in the row shape
+`integrations/_shared/exp0/score.py` scores. The diagnoser imports only the standard library
+and `honing.core`; `scripts/system2/diagnose.py` runs it on JSONL inputs.
+
 Six properties let a future method — GEPA, SkillClaw, Meta-Harness, a failure-driven
 self-proposer — plug in without infrastructure changes:
 

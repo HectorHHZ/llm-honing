@@ -15,6 +15,8 @@
   demonstrations.
 - The counterfactual probe (``honing.harness.probe``) loads only the standard
   library, ``honing.core`` and itself, so System 2 can probe without a backend.
+- The diagnoser (``honing.harness.diagnosis``) loads the same, so it diagnoses
+  any game's episodes without importing a game backend.
 - Only ``honing/harness/models.py`` imports litellm, an optional extra whose
   pin is reviewed on its own.
 - ``honing/backends/docker/sandbox.py`` imports only the standard library, so it
@@ -112,7 +114,7 @@ def test_the_checkpoint_identity_imports_no_backend(repo_root: Path) -> None:
     assert honing_imports and all(name == "honing.core" for name in honing_imports)
 
 
-# Each trace reader, and the Honing modules outside honing.core that importing it may load.
+# Each trace reader and the diagnoser, and the Honing modules outside honing.core that importing it may load.
 TRACE_READERS = {
     "honing.backends.tank.traces": {
         "honing",
@@ -123,6 +125,7 @@ TRACE_READERS = {
     },
     "honing.harness.traces": {"honing", "honing.harness", "honing.harness.traces"},
     "honing.harness.probe": {"honing", "honing.harness", "honing.harness.probe"},
+    "honing.harness.diagnosis": {"honing", "honing.harness", "honing.harness.diagnosis"},
 }
 
 
