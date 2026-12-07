@@ -7,6 +7,7 @@ import copy
 import hashlib
 import json
 import platform
+import shutil
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -112,22 +113,25 @@ def _probability_delta(before: dict[str, Any], after: dict[str, Any]) -> float:
     )
 
 
-def _evidence(run: Path, arm: str, clean: DecisionClient, original: DecisionClient, clean_move: str) -> dict[str, Any]:
-    # The match writer audits before it returns. Recheck while building independent label evidence.
-    audit = audit_agent_run(run)
-    decisions = _rows(run / "decisions.jsonl")
-    originals = _rows(run / "agent_decisions.jsonl")
-    request = decisions[0]["request"]
+def _identity(run: Path, original: DecisionClient) -> dict[str, Any]:
+    request = _rows(run / "decisions.jsonl")[0]["request"]
+    first = _rows(run / "agent_decisions.jsonl")[0]
     selected, reply = original.decide(request)
-    delta = _probability_delta(originals[0]["model_response"], reply)
-    identity = {
+    delta = _probability_delta(first["model_response"], reply)
+    return {
         "request_id": request["id"],
         "reply": reply,
         "max_probability_delta": delta,
-        "passed": delta <= IDENTITY_TOLERANCE and selected == originals[0]["selected_action"],
+        "passed": delta <= IDENTITY_TOLERANCE and selected == first["selected_action"],
     }
+
+
+def _evidence(run: Path, arm: str, clean: DecisionClient, identity: dict[str, Any], clean_move: str) -> dict[str, Any]:
+    audit = audit_agent_run(run)
     comparisons = []
     if arm in ("harness", "weights"):
+        decisions = _rows(run / "decisions.jsonl")
+        originals = _rows(run / "agent_decisions.jsonl")
         count = min(PROBE_STATES, len(decisions))
         for index in (step * len(decisions) // count for step in range(count)):
             candidate = decisions[index]["request"]
@@ -241,14 +245,51 @@ def preflight(output: Path, clean_url: str) -> dict[str, Any]:
     return _read(output / "preflight_receipt.json")
 
 
-def collect(output: Path, clean_url: str, fault_url: str, *, resume: bool = False) -> dict[str, Any]:
+def _finish_attempt(
+    output: Path,
+    attempt: dict[str, Any],
+    clean: DecisionClient,
+    clean_move: str,
+    identity: dict[str, Any],
+    result: dict[str, Any],
+) -> None:
+    run = output / attempt["path"]
+    evidence = _evidence(run, attempt["arm"], clean, identity, clean_move)
+    _write(run / "component_evidence.json", evidence)
+    reason = None
+    if not evidence["identity"]["passed"]:
+        reason = "same-request identity exceeded tolerance or changed the selected action"
+    elif not evidence["component_effect"]:
+        reason = "no verified component effect in this episode"
+    attempt.update(status="excluded" if reason else "eligible", exclusion_reason=reason, outcome=result)
+
+
+def collect(
+    output: Path,
+    clean_url: str | None,
+    fault_url: str | None,
+    *,
+    resume: bool = False,
+    stage: str = "all",
+    preflight_dir: Path | None = None,
+) -> dict[str, Any]:
     """Record a bounded attempt pool, retaining rejected groups and raw audit evidence."""
     source = _source()
     frozen = verify_clean_baseline()
     clean_sha = frozen["checkpoint_sha256"]
-    clients = {"clean": DecisionClient(clean_url), "fault": DecisionClient(fault_url)}
-    _attest(clients["clean"], clean_sha)
-    _attest(clients["fault"], FAULT_WEIGHTS)
+    expected_endpoints = {
+        "all": (True, True),
+        "clean": (True, False),
+        "fault": (False, True),
+        "compare": (True, False),
+    }[stage]
+    if (bool(clean_url), bool(fault_url)) != expected_endpoints:
+        raise ValueError(f"incorrect model endpoints for collection stage {stage}")
+    clients = {}
+    for name, url, sha in (("clean", clean_url, clean_sha), ("fault", fault_url, FAULT_WEIGHTS)):
+        if url:
+            clients[name] = DecisionClient(url)
+            _attest(clients[name], sha)
     clean_spec = seed_harness(PACKAGE)
     fault_spec = reverse_movement_harness(clean_spec)
     clean_move = parse_harness(clean_spec).instructions["move"]
@@ -288,10 +329,29 @@ def collect(output: Path, clean_url: str, fault_url: str, *, resume: bool = Fals
         attempts = []
         _write(output / "protocol.json", protocol)
         _write(output / "attempts.json", attempts)
-    _run_preflight(output, clients["clean"], clean_sha, clean_spec, frozen)
+    if preflight_dir and not (output / "preflight_receipt.json").exists():
+        _verify_preflight(preflight_dir)
+        if _read(preflight_dir / "protocol.json")["clean_weights"] != clean_sha:
+            raise ValueError("previous preflight used a different clean checkpoint")
+        shutil.copytree(preflight_dir / "preflight_attempts", output / "preflight_attempts", dirs_exist_ok=True)
+        _write(output / "preflight_receipt.json", _read(preflight_dir / "preflight_receipt.json"))
+    if stage in ("all", "clean"):
+        _run_preflight(output, clients["clean"], clean_sha, clean_spec, frozen)
+    else:
+        _verify_preflight(output)
+    arms = {
+        "all": tuple(FAULTS),
+        "clean": tuple(arm for arm in FAULTS if arm != "weights"),
+        "fault": ("weights",),
+        "compare": (),
+    }[stage]
+    if stage in ("fault", "compare"):
+        required = {(seed, arm) for seed in SEEDS for arm in FAULTS if stage == "compare" or arm != "weights"}
+        if not required <= {(row["seed"], row["arm"]) for row in attempts}:
+            raise ValueError(f"earlier collection stages are incomplete before {stage}")
     started = {(attempt["seed"], attempt["arm"]) for attempt in attempts}
     for seed in SEEDS:
-        for arm in FAULTS:
+        for arm in arms:
             if (seed, arm) in started:
                 continue
             run = Path("attempts") / f"s{seed}-{arm}"
@@ -322,17 +382,32 @@ def collect(output: Path, clean_url: str, fault_url: str, *, resume: bool = Fals
                 controller_fault=CONTROLLER_SWAP_MOVE_AXES if arm == "controller" else None,
             )
             _attest_metadata(_read(output / run / "manifest.json")["model"]["metadata"], sha)
-            evidence = _evidence(output / run, arm, clients["clean"], client, clean_move)
+            identity = _identity(output / run, client)
             _attest(client, sha)
-            _attest(clients["clean"], clean_sha)
-            _write(output / run / "component_evidence.json", evidence)
-            reason = None
-            if not evidence["identity"]["passed"]:
-                reason = "same-request identity exceeded tolerance or changed the selected action"
-            elif not evidence["component_effect"]:
-                reason = "no verified component effect in this episode"
-            attempt.update(status="excluded" if reason else "eligible", exclusion_reason=reason, outcome=result)
+            if stage == "fault":
+                _write(output / run / "checkpoint_identity.json", identity)
+                attempt.update(status="comparison_pending", outcome=result)
+            else:
+                _attest(clients["clean"], clean_sha)
+                _finish_attempt(output, attempt, clients["clean"], clean_move, identity, result)
+                _attest(clients["clean"], clean_sha)
+                if weights_fault:
+                    _attest(client, sha)
             _write(output / "attempts.json", attempts)
+    if stage in ("clean", "fault"):
+        return {"stage": stage, "attempts": len(attempts)}
+    if stage == "compare":
+        for attempt in attempts:
+            if attempt["status"] != "comparison_pending":
+                continue
+            _attest(clients["clean"], clean_sha)
+            identity = _read(output / attempt["path"] / "checkpoint_identity.json")
+            _finish_attempt(output, attempt, clients["clean"], clean_move, identity, attempt["outcome"])
+            _attest(clients["clean"], clean_sha)
+            _write(output / "attempts.json", attempts)
+    arm_order = {arm: order for order, arm in enumerate(FAULTS)}
+    attempts.sort(key=lambda attempt: (attempt["seed"], arm_order[attempt["arm"]]))
+    _write(output / "attempts.json", attempts)
     index = _index(attempts)
     included = {row["episode_id"] for row in index}
     _write(
@@ -396,8 +471,10 @@ def main() -> None:
     smoke.add_argument("--clean-server", required=True)
     runner = subcommands.add_parser("collect")
     runner.add_argument("--out", type=Path, required=True)
-    runner.add_argument("--clean-server", required=True)
-    runner.add_argument("--fault-server", required=True)
+    runner.add_argument("--clean-server")
+    runner.add_argument("--fault-server")
+    runner.add_argument("--stage", choices=("all", "clean", "fault", "compare"), default="all")
+    runner.add_argument("--preflight-dir", type=Path)
     runner.add_argument("--resume", action="store_true")
     checker = subcommands.add_parser("verify")
     checker.add_argument("--out", type=Path, required=True)
@@ -405,7 +482,14 @@ def main() -> None:
     if args.command == "preflight":
         result = preflight(args.out, args.clean_server)
     elif args.command == "collect":
-        result = collect(args.out, args.clean_server, args.fault_server, resume=args.resume)
+        result = collect(
+            args.out,
+            args.clean_server,
+            args.fault_server,
+            resume=args.resume,
+            stage=args.stage,
+            preflight_dir=args.preflight_dir,
+        )
     else:
         result = verify(args.out)
     print(json.dumps(result, sort_keys=True))

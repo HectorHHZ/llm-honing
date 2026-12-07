@@ -9,10 +9,10 @@ import json
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
-from honing.backends.rea_issac.harness import parse_harness, seed_harness
-from honing.backends.rea_issac.model import DecisionClient, make_request
+from honing.backends.rea_issac.harness import ReaIssacHarness, parse_harness, seed_harness
+from honing.backends.rea_issac.model import DecisionClient, make_request, validate_reply
 from honing.backends.rea_issac.scenarios import ReaIssacScenario
 from honing.backends.rea_issac_agent.collect_exp0 import (
     HASH_FILE,
@@ -32,6 +32,23 @@ TRACE_STATES = 10
 PROBE_STATES = 4
 OUTCOME_FIELDS = ("status", "success", "tick", "health", "kills", "damage_taken", "rooms_visited", "rooms_cleared")
 ACTION_FIELDS = ("move_x", "move_y", "shoot_x", "shoot_y", "bomb")
+
+
+class ProbeClient(Protocol):
+    def decide(self, request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]: ...
+
+
+class CachedFaultProbes:
+    def __init__(self, records: list[dict[str, Any]]) -> None:
+        self.records = iter(records)
+        self.elapsed_seconds = 0.0
+
+    def decide(self, request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        record = next(self.records, None)
+        if not record or record["request"] != request or record["status"] != "complete":
+            raise ValueError("cached faulted checkpoint reply does not match the probe request")
+        self.elapsed_seconds = record["elapsed_seconds"]
+        return validate_reply(request, record["reply"]), record["reply"]
 
 
 def write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -76,11 +93,20 @@ def _observation(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _render_probe(
+    native: dict[str, Any], scenario: ReaIssacScenario, spec: ReaIssacHarness, request: dict[str, Any]
+) -> dict[str, Any]:
+    rendered = make_request(native, scenario, spec, [])
+    if {key: rendered[key] for key in ("id", "parts")} != {key: request[key] for key in ("id", "parts")}:
+        raise ValueError("saved observation and re-rendered request disagree outside question instructions")
+    return rendered
+
+
 def _episode(
     run: Path,
     mode: str,
-    current: DecisionClient | None,
-    reference: DecisionClient | None,
+    current: ProbeClient | None,
+    reference: ProbeClient | None,
     probe_log: Callable[[dict[str, Any]], None],
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     manifest = _read(run / "manifest.json")
@@ -142,9 +168,7 @@ def _episode(
             delta = _probability_delta(original["model_response"], repeated)
             if delta > IDENTITY_TOLERANCE or _action(selected) != _action(original["selected_action"]):
                 raise ValueError(f"unchanged request failed identity at tick {native['tick']}")
-            rendered = make_request(native, scenario, clean_spec, [])
-            if {key: rendered[key] for key in ("id", "parts")} != {key: request[key] for key in ("id", "parts")}:
-                raise ValueError("saved observation and re-rendered request disagree outside question instructions")
+            rendered = _render_probe(native, scenario, clean_spec, request)
             _, repeated_render = _probe_call(current, rendered, "render", probe_log)
             _, reference_reply = _probe_call(reference, request, "checkpoint", probe_log)
             probes.append(
@@ -160,7 +184,7 @@ def _episode(
 
 
 def _probe_call(
-    client: DecisionClient, request: dict[str, Any], kind: str, probe_log: Callable[[dict[str, Any]], None]
+    client: ProbeClient, request: dict[str, Any], kind: str, probe_log: Callable[[dict[str, Any]], None]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     started = time.monotonic()
     record = {"kind": kind, "request": request}
@@ -172,27 +196,63 @@ def _probe_call(
         record.update(status="failed", error_type=type(error).__name__)
         raise
     finally:
-        record["elapsed_seconds"] = time.monotonic() - started
+        record["elapsed_seconds"] = (
+            client.elapsed_seconds if isinstance(client, CachedFaultProbes) else time.monotonic() - started
+        )
         probe_log(record)
 
 
-def prepare(collection: Path, output: Path, clean_server: str | None, fault_server: str | None) -> None:
+def cache_fault_probes(collection: Path, cache: Path, fault_server: str) -> None:
+    protocol = _read(collection / "protocol.json")
+    sha = protocol["fault_weights"]
+    client = DecisionClient(fault_server)
+    _attest(client, sha)
+    cache.mkdir(parents=True, exist_ok=True)
+    spec = parse_harness(seed_harness(PACKAGE))
+    for row in _read(collection / "attempts.json"):
+        if row["arm"] != "weights" or row["status"] not in ("comparison_pending", "eligible"):
+            continue
+        run = collection / row["path"]
+        destination = cache / f'{row["episode_id"]}.json'
+        records: list[dict[str, Any]] = []
+        scenario = ReaIssacScenario(**_read(run / "manifest.json")["scenario"])
+        decisions = _rows(run / "decisions.jsonl")
+        steps = _rows(run / "steps.jsonl")
+        for i in sampled_indices(len(decisions), PROBE_STATES):
+            request = decisions[i]["request"]
+            _probe_call(client, request, "repeat", records.append)
+            rendered = _render_probe(steps[i]["observation"], scenario, spec, request)
+            _probe_call(client, rendered, "render", records.append)
+        _attest(client, sha)
+        _write(destination, {"checkpoint_sha256": sha, "records": records})
+
+
+def prepare(
+    collection: Path,
+    output: Path,
+    clean_server: str | None,
+    fault_server: str | None,
+    *,
+    fault_cache: Path | None = None,
+) -> None:
     verify(collection)
     if output.resolve().is_relative_to(collection.resolve()):
         raise ValueError("put diagnosis outputs outside the checksummed collection")
-    if bool(clean_server) != bool(fault_server):
-        raise ValueError("both pinned model endpoints are needed for matched probes")
+    if bool(clean_server) != bool(fault_server or fault_cache) or (fault_server and fault_cache):
+        raise ValueError("matched probes require the clean endpoint and one fault endpoint or cache")
     protocol = _read(collection / "protocol.json")
     if protocol["clean_weights"] != verify_clean_baseline()["checkpoint_sha256"]:
         raise ValueError("trace preparation expects the frozen NanoJev baseline")
     index = _read(collection / "episode_index.json")
-    modes = ("read", "probe") if clean_server and fault_server else ("read",)
+    modes = ("read", "probe") if clean_server else ("read",)
     clients = {}
     clean_sha, fault_sha = protocol["clean_weights"], protocol["fault_weights"]
-    if clean_server and fault_server:
-        clients = {clean_sha: DecisionClient(clean_server), fault_sha: DecisionClient(fault_server)}
-        for sha, client in clients.items():
-            _attest(client, sha)
+    if clean_server:
+        clients[clean_sha] = DecisionClient(clean_server)
+    if fault_server:
+        clients[fault_sha] = DecisionClient(fault_server)
+    for sha, client in clients.items():
+        _attest(client, sha)
     cases: list[dict[str, Any]] = []
     mapping: dict[str, str] = {}
     collection_digest = digest(collection / HASH_FILE)
@@ -202,8 +262,15 @@ def prepare(collection: Path, output: Path, clean_server: str | None, fault_serv
         # The opaque identifier and its ordering depend on the agreed collection and not on label order.
         case = hashlib.sha256(f"{collection_digest}:{episode}".encode()).hexdigest()[:24]
         sha = row["weights_sha256"]
-        if clients:
+        current: ProbeClient | None = clients.get(sha)
+        if sha == fault_sha and fault_cache:
+            saved = _read(fault_cache / f"{episode}.json")
+            if saved["checkpoint_sha256"] != sha:
+                raise ValueError("wrong checkpoint in the faulted probe cache")
+            current = CachedFaultProbes(saved["records"])
+        elif sha in clients:
             _attest(clients[sha], sha)
+        if clients:
             _attest(clients[clean_sha], clean_sha)
 
         def log_probe(record: dict[str, Any], case_id: str = case, observed_sha: str = sha) -> None:
@@ -213,10 +280,11 @@ def prepare(collection: Path, output: Path, clean_server: str | None, fault_serv
                 stream.write(json.dumps(entry, sort_keys=True, allow_nan=False) + "\n")
 
         evidence, probes = _episode(
-            collection / row["path"], protocol["controller_mode"], clients.get(sha), clients.get(clean_sha), log_probe
+            collection / row["path"], protocol["controller_mode"], current, clients.get(clean_sha), log_probe
         )
-        if clients:
+        if sha in clients:
             _attest(clients[sha], sha)
+        if clients:
             _attest(clients[clean_sha], clean_sha)
         mapping[case] = episode
         cases.append({"case_id": case, "trace": evidence, "probes": probes})
@@ -243,9 +311,14 @@ def main() -> None:
     parser.add_argument("--clean-server")
     parser.add_argument("--fault-server")
     args = parser.parse_args()
-    if bool(args.clean_server) != bool(args.fault_server):
-        parser.error("pass both model endpoints for probe preparation, or neither for read inputs only")
-    prepare(args.collection, args.out, args.clean_server, args.fault_server)
+    parser.add_argument("--fault-cache", type=Path)
+    parser.add_argument("--cache-fault-probes", action="store_true")
+    if args.cache_fault_probes:
+        if not args.fault_server or args.clean_server or args.fault_cache:
+            parser.error("cache generation requires only the fault endpoint")
+        cache_fault_probes(args.collection, args.out, args.fault_server)
+    else:
+        prepare(args.collection, args.out, args.clean_server, args.fault_server, fault_cache=args.fault_cache)
 
 
 if __name__ == "__main__":
