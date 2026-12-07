@@ -17,9 +17,9 @@ import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-#: The maintainers' lead reviewers, by GitHub login: Xuan, Hector, Lucas and Jay (Xinkai). Their own pull requests
-#: need no other review, and everyone else's need one of theirs.
-LEADS = ("Xuan-1998", "HectorHHZ", "Brocoliman", "jayzou3773", "malusamayo")
+#: The maintainers' lead reviewers, by GitHub login: Xuan, Hector, Lucas, Jay (Xinkai), Chenyang and Leo (Yibo).
+#: Their own pull requests need no other review, and everyone else's need one of theirs.
+LEADS = ("Xuan-1998", "HectorHHZ", "Brocoliman", "jayzou3773", "malusamayo", "ColdTulips")
 
 
 @dataclass(frozen=True)
