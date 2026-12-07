@@ -402,6 +402,8 @@ jobs:
             --expect harness="rolled back" --expect train="rolled back"
       - name: Counterfactual probe end to end (the probe CLI on recorded tank rounds, against stand-in decision servers)
         run: python scripts/e2e/check_probe.py
+      - name: System 2 diagnoser end to end (the diagnose CLI on recorded tank rounds, read and probe, a scripted model)
+        run: python scripts/e2e/check_diagnose.py
       - name: Tank harness runner contract
         run: python scripts/e2e/check_runner.py --config configs/e2e/tank_runner_check.json --work-dir "$RUNNER_TEMP/tank-runner-check"
       - name: Serving end to end (decision server process, the match's Node client stack)
