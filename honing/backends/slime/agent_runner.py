@@ -44,6 +44,7 @@ from pathlib import Path, PurePosixPath
 
 from honing.backends.docker.egress import prune_argv
 from honing.backends.docker.sandbox import ContainerLimits
+from honing.backends.enroot.sandbox import init_pid, new_sandbox_id, socket_path_problem
 from honing.backends.slime import agent_episode as files
 from honing.backends.slime.trainer import SlimeEnvironment
 from honing.core import (
@@ -104,6 +105,11 @@ class HarnessRefusedError(ContractError):
     """A ``claude_code`` harness Claude Code cannot take; :meth:`SlimeEpisodeRunner.run` returns it as a refusal."""
 
 
+def episode_name_prefix() -> str:
+    """A fresh name for one episode's sandbox and its proxy, of the same length every time."""
+    return f"honing-episode-{uuid.uuid4().hex[:12]}"
+
+
 @dataclass(frozen=True)
 class AgentEpisodeSettings:
     """How each episode runs. Every field reaches the worker through ``episode.json``.
@@ -151,6 +157,13 @@ class AgentEpisodeSettings:
     ``ENOSPC``, and so does creating a file past ``workspace_inodes``, ``tmp_inodes`` or
     ``home_inodes`` files and directories on a mount. tmpfs is charged to the memory limit, so the mounts plus
     ``process_headroom_bytes`` for the agent's processes must fit under ``limits.memory_bytes``.
+
+    ``runtime`` is ``docker`` (the default) or ``enroot``, for machines without a Docker
+    daemon (:class:`~honing.backends.enroot.sandbox.EnrootSandbox`). Under enroot,
+    ``image`` is the path of a squashfs image (``scripts/enroot/build-claude-code.sh``),
+    the network is always restricted and ``proxy_image`` is unused, the sandbox's
+    runtime files go under ``enroot_runtime_dir`` on node-local disk, and ``limits``
+    caps nothing: enroot delegates no cgroup, so the job's own limits are the only ones.
     """
 
     image: str
@@ -179,10 +192,16 @@ class AgentEpisodeSettings:
     max_new_tokens: int | None = None
     sampling_defaults: Mapping[str, object] = field(default_factory=dict)
     cli_extra_args: str = ""
+    runtime: str = files.RUNTIME_DOCKER
+    enroot_runtime_dir: str = files.ENROOT_RUNTIME_DIR
 
     def __post_init__(self) -> None:
         if not self.image:
             raise ContractError("AgentEpisodeSettings.image must name an image")
+        if self.runtime not in files.RUNTIMES:
+            raise ContractError(f"AgentEpisodeSettings.runtime must be one of {files.RUNTIMES}, not {self.runtime!r}")
+        if self.runtime == files.RUNTIME_ENROOT:
+            self._check_enroot_settings()
         for name in (
             "time_budget_seconds",
             "setup_timeout_seconds",
@@ -209,6 +228,14 @@ class AgentEpisodeSettings:
                 f"the sandbox must outlive the worker's deadline, {self.worker_timeout_seconds}s,"
                 f" not {self.sandbox_lifetime_seconds}s"
             )
+
+    def _check_enroot_settings(self) -> None:
+        if self.network != files.NETWORK_RESTRICTED:
+            raise ContractError("an enroot sandbox has only the restricted network")
+        # A sandbox id as long as every episode's: the socket path is checked here, not when the episode starts.
+        problem = socket_path_problem(Path(self.enroot_runtime_dir), new_sandbox_id(episode_name_prefix()))
+        if problem is not None:
+            raise ContractError(f"AgentEpisodeSettings.enroot_runtime_dir is too long: {problem}")
 
     @property
     def worker_timeout_seconds(self) -> int:
@@ -370,7 +397,9 @@ def episode_record(
             "tmp_inodes": settings.tmp_inodes,
             "home_inodes": settings.home_inodes,
             "lifetime_seconds": settings.sandbox_lifetime_seconds,
-            "name_prefix": f"honing-episode-{uuid.uuid4().hex[:12]}",
+            "name_prefix": episode_name_prefix(),
+            "runtime": settings.runtime,
+            "enroot_runtime_dir": settings.enroot_runtime_dir,
         },
         "cli": {"extra_args": settings.cli_extra_args},
         "placement": [
@@ -422,6 +451,7 @@ class SlimeEpisodeRunner:
         environ: Mapping[str, str] | None = None,
         worker_module: str = WORKER_MODULE,
         terminate_grace_seconds: float = 30.0,
+        proc: Path = Path("/proc"),
     ) -> None:
         if concurrency <= 0 or terminate_grace_seconds <= 0:
             raise ContractError("concurrency and terminate_grace_seconds must be positive")
@@ -436,6 +466,8 @@ class SlimeEpisodeRunner:
         self._worker_module = worker_module
         self._grace = terminate_grace_seconds
         self._image_checked = False
+        # Where an enroot sandbox's init is found when the worker was killed outright.
+        self._proc = proc
         if settings.network == files.NETWORK_OPEN:
             _LOGGER.warning(
                 "Claude Code episodes run on Docker's open bridge network: the agent can reach the internet and the"
@@ -511,6 +543,10 @@ class SlimeEpisodeRunner:
         if self._image_checked:
             return
         settings = self._settings
+        if settings.runtime == files.RUNTIME_ENROOT:
+            self._check_enroot()
+            self._image_checked = True
+            return
         images = [settings.image]
         if settings.network == files.NETWORK_RESTRICTED:
             images.append(settings.proxy_image)
@@ -525,6 +561,16 @@ class SlimeEpisodeRunner:
         if code != 0:
             raise AgentWorkerError(f"docker network prune failed: {detail}")
         self._image_checked = True
+
+    def _check_enroot(self) -> None:
+        """Raise unless the enroot image is a file and ``enroot`` and ``nsenter`` are on the worker's PATH."""
+        image = Path(self._settings.image)
+        if not image.is_file():
+            raise AgentWorkerError(f"the enroot image {image} is not a file; build it with scripts/enroot first")
+        path = self._worker_env().get("PATH")
+        missing = [tool for tool in ("enroot", "nsenter") if shutil.which(tool, path=path) is None]
+        if missing:
+            raise AgentWorkerError(f"an enroot sandbox needs {' and '.join(missing)} on the worker's PATH")
 
     async def run(self, spec: HarnessSpec, task: Task, policy: PolicyRef) -> EpisodeOutcome:
         """Run one episode, or refuse a harness Claude Code cannot take.
@@ -593,6 +639,9 @@ class SlimeEpisodeRunner:
         # Whatever the worker started in its session (docker clients, the adapter's threads) goes too.
         signal_group(process.pid, signal.SIGKILL)
         state = _read_result(directory / files.STATE_FILE) or {}
+        if state.get("runtime") == files.RUNTIME_ENROOT:
+            await self._remove_enroot(state)
+            return
         # The agent's container first: Docker does not remove a network a container is still on.
         removals = (("rm", "sandbox_id"), ("rm", "proxy_id"), ("network rm", "network"))
         for command, key in removals:
@@ -613,6 +662,22 @@ class SlimeEpisodeRunner:
                 with contextlib.suppress(ProcessLookupError):
                     remover.kill()
                 await remover.wait()
+
+    async def _remove_enroot(self, state: Mapping[str, object]) -> None:
+        """Kill an enroot sandbox's init, found by its id, and remove its runtime directory.
+
+        The group kill above already took enroot and ``unshare`` (the sandbox shares the
+        worker's process group), and ``unshare --kill-child`` ends the container with
+        it; this covers an init that outlived that.
+        """
+        sandbox_id, directory = state.get("sandbox_id"), state.get("enroot_dir")
+        if isinstance(sandbox_id, str) and sandbox_id:
+            pid = await asyncio.to_thread(init_pid, self._proc, sandbox_id)
+            if pid is not None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+        if isinstance(directory, str) and directory:
+            await asyncio.to_thread(shutil.rmtree, directory, True)
 
     def _outcome(self, spec: HarnessSpec, task: Task, policy: PolicyRef, directory: Path, code: int) -> EpisodeOutcome:
         log = directory / files.LOG_FILE
