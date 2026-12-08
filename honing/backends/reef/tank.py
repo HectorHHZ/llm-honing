@@ -38,8 +38,19 @@ def run_records(run: Path, tags: Mapping[str, str]) -> list[dict[str, Any]]:
 
 
 def run_tags(run: Path, **tags: str | None) -> dict[str, str]:
-    """A run's ``episode`` (its directory name) and ``task`` (the name up to the first ``--``), and ``tags``."""
-    return {"episode": run.name, "task": run.name.split("--")[0], **{k: v for k, v in tags.items() if v}}
+    """A run's ``episode`` (its directory name) and ``task`` (the name up to the first ``--``), and ``tags``.
+
+    ``split`` is the one the run's manifest recorded in its ``reef_tags``
+    when it played (#259), unless ``tags`` gives one. A given split that
+    differs from the recorded one is refused, so an import cannot turn a
+    gate's round into training data. A run with neither has no split, and its
+    episode never trains.
+    """
+    given = {k: v for k, v in tags.items() if v}
+    played = (json.loads((run / "manifest.json").read_text()).get("reef_tags") or {}).get("split")
+    if played and given.get("split", played) != played:
+        raise ContractError(f"{run} was played as split {played}, not {given['split']}")
+    return {"episode": run.name, "task": run.name.split("--")[0], **({"split": played} if played else {}), **given}
 
 
 def write_records(runs: Iterable[Path], path: Path, **tags: str | None) -> int:

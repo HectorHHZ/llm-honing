@@ -27,18 +27,20 @@ from honing.harness.processes import Slots, run_logged
 RESULT_FIELDS = ("winner", "reason", "outcome", "sim_seconds", "self_hits", "shots")
 
 
-def reef_tags(task: Task, spec: HarnessSpec, policy: PolicyRef) -> dict[str, str]:
+def reef_tags(task: Task, spec: HarnessSpec, policy: PolicyRef, split: str) -> dict[str, str]:
     """The Reef tags of one attempt of ``task``, which the match sends on every decision request (#223).
 
     ``episode`` is new on every call, so a retried episode is a new attempt
     and gets new record ids. ``release`` is left out: a runner is given the
-    policy's weights, not the release that holds them.
+    policy's weights, not the release that holds them. ``split`` is the task's
+    split in the suite, so a gate's rounds (``val``) never train (#259).
     """
     return {
         "episode": uuid.uuid4().hex,
         "task": task.task_id,
         "harness": spec.spec_id,
         "policy": policy.checkpoint.checksum,
+        "split": split,
     }
 
 
@@ -164,7 +166,7 @@ class TankEpisodeRunner:
         arguments = [
             *self.arguments(scenario, out, harness_dir),
             f"--decision-server={endpoint.base_url}",
-            f"--reef-tags={json.dumps(reef_tags(task, spec, policy))}",
+            f"--reef-tags={json.dumps(reef_tags(task, spec, policy, self._suite.split_of(task.task_id)))}",
         ]
         if self._sample:
             arguments.append(f"--sample-seed={random.SystemRandom().randrange(2**31)}")

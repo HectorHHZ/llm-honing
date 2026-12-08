@@ -26,7 +26,9 @@
 // platform that recorded the round, then one line per agent decision with the raw game state
 // (web/game/snapshot.js), its SHA-256, and the motion the weapon question was asked about. decisions.jsonl rows
 // name their decision by `decision`. scripts/raw-states.mjs re-renders, replays, and labels a run from these
-// files.
+// files. A row also names the branch its request was in (`branch`, null for a request of its own), as the decision
+// server's Reef record does, and its `action` (scripts/actions.mjs): how the choice was drawn, the action applied,
+// and the controller's reason when they differ (#259).
 //
 // --out (which must not exist) receives manifest.json, decisions.jsonl (one row per question set the agent was
 // asked, with the state, questions, answers, and executed choice), events.jsonl, and result.json; a run that
@@ -48,6 +50,7 @@ import {
     beforeControllerApply,
     afterControllerApply,
 } from "./controller-faults.mjs";
+import { decisionActions } from "./actions.mjs";
 import {
     decide,
     healthFor,
@@ -96,7 +99,10 @@ export const TAG_NAMES = [
     "harness",
     "policy",
     "game",
+    "split",
 ];
+// What an episode was played for: SPLITS in honing/backends/reef/records.py.
+export const SPLITS = ["train", "val", "heldout", "demonstration"];
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 // The match asks with no network delay: game time stops while a seat waits.
 const RTT_MS = 0;
@@ -122,7 +128,8 @@ export const PLATFORM = {
 };
 export const stateHash = (state) => sha256(canonicalJSON(state));
 
-// --reef-tags, checked: a JSON object of TAG_NAMES to non-empty strings without surrounding spaces.
+// --reef-tags, checked: a JSON object of TAG_NAMES to non-empty strings without surrounding spaces, with any
+// split one of SPLITS.
 export function parseTags(text) {
     let tags;
     try {
@@ -142,6 +149,8 @@ export function parseTags(text) {
                 `--reef-tags: ${name} must be a non-empty string without surrounding spaces`,
             );
     }
+    if ("split" in tags && !SPLITS.includes(tags.split))
+        throw Error(`--reef-tags: split ${tags.split} is not one of ${SPLITS}`);
     return tags;
 }
 
@@ -277,6 +286,7 @@ async function sources() {
         "model-bridge.mjs",
         "scripts/match.mjs",
         "scripts/controller-faults.mjs",
+        "scripts/actions.mjs",
     ];
     return Object.fromEntries(
         await Promise.all(
@@ -447,11 +457,13 @@ export async function playMatch({
                       weapon: response.weapon_choice,
                   }
                 : response.chosen;
-        const rows = response.honing_results.map((call) => ({
+        const actions = decisionActions(body, response, applied, kind);
+        const rows = response.honing_results.map((call, index) => ({
             time,
             round,
             protocol: body.protocol,
             request_id: call.id,
+            branch: call.branch ?? null,
             contextParts: {
                 essential: [call.stateText],
                 details: [],
@@ -468,6 +480,7 @@ export async function playMatch({
             ),
             constraints: response.constraints ?? null,
             applied,
+            action: actions[index],
             decision,
         }));
         await appendFile(
