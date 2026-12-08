@@ -101,7 +101,7 @@ from honing.e2e.components import (
     missing_requirements,
     scheduler_or_script,
 )
-from honing.e2e.schedulers import PARSE_MOVE
+from honing.e2e.schedulers import PARSE_MOVE, WARMUP
 from honing.release import EpisodeEvaluator, Gate, ReleaseChain
 
 DEFAULT_INTEGRATION = "integrations/tank-war"
@@ -380,6 +380,7 @@ def build(config: Mapping[str, Any], root: Path, work_dir: Path | None = None) -
     budget = budget_from_config(config.get("budget"))
     context.shared["budget"] = budget
     context.shared[PARSE_MOVE] = _move  # for a baseline scheduler's arms (honing.e2e.schedulers)
+    context.shared[WARMUP] = config.get("warmup")  # the baselines' warm-up history, loaded by their factories
     components = config.get("components", {})
     for slot, protocol, required in SLOTS:
         if slot in components:

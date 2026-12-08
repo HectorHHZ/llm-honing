@@ -88,6 +88,18 @@
             "context": "e2e-baselines"
           },
           {
+            "context": "e2e-baselines-run (round_robin)"
+          },
+          {
+            "context": "e2e-baselines-run (alternation)"
+          },
+          {
+            "context": "e2e-baselines-run (ucb)"
+          },
+          {
+            "context": "e2e-baselines-run (cheapest)"
+          },
+          {
             "context": "openhands"
           },
           {

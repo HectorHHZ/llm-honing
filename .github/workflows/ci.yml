@@ -426,12 +426,19 @@ jobs:
             ${{ runner.temp }}/serving/server.err
           if-no-files-found: ignore
 
-  e2e-baselines:
-    # The baseline schedulers (#178) on real tank rounds, each run to the same dollar budget. A move is charged its
-    # wall time times its serving GPUs, so a run here makes fewer moves than on a faster machine. Which arms a run
-    # reaches is not checked: tank_dry_run and tank_levers_dry_run in the e2e job cover the moves themselves.
+  e2e-baselines-run:
+    # The baseline schedulers (#178) on real tank rounds, each run to the same dollar budget, one scheduler per job
+    # so they run in parallel: run in sequence, four took most of one 30-minute job. A move is charged its wall time
+    # times its serving GPUs, so a run here makes fewer moves than on a faster machine. Which arms a run reaches is
+    # not checked: tank_dry_run and tank_levers_dry_run in the e2e job cover the moves themselves.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # One run took 3.5 to 4.5 minutes locally; three in sequence took 15 to 21 minutes here.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # sync with the e2e-baselines job's check_equal_budget.py arguments
+        scheduler: [round_robin, alternation, ucb, cheapest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -449,24 +456,57 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[gepa]"
-      - name: Baseline schedulers end to end (round-robin, alternation and UCB over five arms, to the same dollar budget)
+      - name: Baseline scheduler end to end over five arms, to the shared dollar budget
+        env:
+          SCHEDULER: ${{ matrix.scheduler }}
         run: |
-          for scheduler in round_robin alternation ucb; do
-            jq --arg factory "honing.e2e.schedulers:$scheduler" '.components.scheduler.factory = $factory' \
-              configs/e2e/tank_baselines_dry_run.json > "$RUNNER_TEMP/tank-baselines-$scheduler.json"
-            python scripts/e2e/tank_campaign.py --config "$RUNNER_TEMP/tank-baselines-$scheduler.json" \
-              --work-dir "$RUNNER_TEMP/tank-baselines/$scheduler"
-            python scripts/e2e/check_campaign.py "$RUNNER_TEMP/tank-baselines/$scheduler"
-          done
-          python scripts/e2e/check_equal_budget.py "$RUNNER_TEMP"/tank-baselines/{round_robin,alternation,ucb}
+          jq --arg factory "honing.e2e.schedulers:$SCHEDULER" '.components.scheduler.factory = $factory' \
+            configs/e2e/tank_baselines_dry_run.json > "$RUNNER_TEMP/tank-baselines-$SCHEDULER.json"
+          python scripts/e2e/tank_campaign.py --config "$RUNNER_TEMP/tank-baselines-$SCHEDULER.json" \
+            --work-dir "$RUNNER_TEMP/tank-baselines/$SCHEDULER"
+          python scripts/e2e/check_campaign.py "$RUNNER_TEMP/tank-baselines/$SCHEDULER"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: e2e-baselines-output
+          # The e2e-baselines job reads these two files of every run.
+          name: e2e-baselines-${{ matrix.scheduler }}
           path: |
-            ${{ runner.temp }}/tank-baselines/*/summary.json
-            ${{ runner.temp }}/tank-baselines/*/releases/commits.jsonl
+            ${{ runner.temp }}/tank-baselines/${{ matrix.scheduler }}/summary.json
+            ${{ runner.temp }}/tank-baselines/${{ matrix.scheduler }}/releases/commits.jsonl
           if-no-files-found: ignore
+
+  e2e-baselines:
+    # The required check for the baselines: every run above passed, and the four spent alike from one warm-up.
+    # It runs even when a run failed, so a failure fails this check instead of skipping it, which would pass it.
+    needs: e2e-baselines-run
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Every baseline run passed
+        env:
+          RESULT: ${{ needs.e2e-baselines-run.result }}
+        run: |
+          if [ "$RESULT" != "success" ]; then
+            echo "a baseline run ended as $RESULT" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # Each run's artifact lands in a directory of its own name: e2e-baselines-<scheduler>/summary.json.
+          pattern: e2e-baselines-*
+          path: ${{ runner.temp }}/tank-baselines
+      - name: The four runs spent alike and read one warm-up
+        # check_equal_budget.py needs only the standard library.
+        run: |
+          python scripts/e2e/check_equal_budget.py \
+            "$RUNNER_TEMP"/tank-baselines/e2e-baselines-{round_robin,alternation,ucb,cheapest}
 
   openhands:
     # The OpenHands runner with the real worker, in OpenHands' own environment installed from its lock

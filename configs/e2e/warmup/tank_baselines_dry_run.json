@@ -1,0 +1,266 @@
+{
+  "format": "honing-warmup",
+  "game": "tank",
+  "pulls": [
+    {
+      "arm": "sft",
+      "cost": {
+        "api_usd": 0.0,
+        "episodes": {
+          "demonstration": 2,
+          "gate": 16,
+          "method": 0,
+          "rollout": 0
+        },
+        "gpu_seconds": 155.3195282499073,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "serving_gpu_seconds": 153.8195282499073,
+        "usd": 0.10786078350688008,
+        "wall_seconds": 88.64561454200884
+      },
+      "gain": 0.625,
+      "outcome": "published",
+      "start": "dev-tank-ci-0"
+    },
+    {
+      "arm": "meta_harness",
+      "cost": {
+        "api_usd": 0.0,
+        "episodes": {
+          "demonstration": 0,
+          "gate": 16,
+          "method": 17,
+          "rollout": 0
+        },
+        "gpu_seconds": 199.66834345797542,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "serving_gpu_seconds": 199.66834345797542,
+        "usd": 0.13865857184581626,
+        "wall_seconds": 199.67186712502735
+      },
+      "gain": 0.0,
+      "outcome": "rejected",
+      "start": "dev-tank-ci-0"
+    },
+    {
+      "arm": "sft",
+      "cost": {
+        "api_usd": 0.0,
+        "episodes": {
+          "demonstration": 2,
+          "gate": 16,
+          "method": 0,
+          "rollout": 0
+        },
+        "gpu_seconds": 130.46413416601717,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "serving_gpu_seconds": 128.96413416601717,
+        "usd": 0.09060009317084526,
+        "wall_seconds": 72.82341558299959
+      },
+      "gain": 0.625,
+      "outcome": "published",
+      "start": "dev-tank-ci-1"
+    },
+    {
+      "arm": "meta_harness",
+      "cost": {
+        "api_usd": 0.0,
+        "episodes": {
+          "demonstration": 0,
+          "gate": 16,
+          "method": 17,
+          "rollout": 0
+        },
+        "gpu_seconds": 209.36238241696265,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "serving_gpu_seconds": 209.36238241696265,
+        "usd": 0.14539054334511295,
+        "wall_seconds": 209.3644249580102
+      },
+      "gain": 0.0,
+      "outcome": "rejected",
+      "start": "dev-tank-ci-1"
+    },
+    {
+      "arm": "gepa",
+      "cost": {
+        "api_usd": 0.002,
+        "episodes": {
+          "demonstration": 0,
+          "gate": 0,
+          "method": 6,
+          "rollout": 0
+        },
+        "gpu_seconds": 67.67756087501766,
+        "input_tokens": 12451,
+        "output_tokens": 131,
+        "serving_gpu_seconds": 67.67756087501766,
+        "usd": 0.04899830616320671,
+        "wall_seconds": 67.6776976250112
+      },
+      "gain": 0.0,
+      "outcome": "nothing_found",
+      "start": "dev-tank-ci-1"
+    },
+    {
+      "arm": "direction_edit",
+      "cost": {
+        "api_usd": 0.0,
+        "episodes": {
+          "demonstration": 2,
+          "gate": 16,
+          "method": 0,
+          "rollout": 0
+        },
+        "gpu_seconds": 157.35929458402097,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "serving_gpu_seconds": 155.85929458402097,
+        "usd": 0.10927728790557012,
+        "wall_seconds": 94.18900733301416
+      },
+      "gain": 0.0,
+      "outcome": "rejected",
+      "start": "dev-tank-ci-1"
+    },
+    {
+      "arm": "grpo",
+      "cost": {
+        "api_usd": 0.0,
+        "episodes": {
+          "demonstration": 0,
+          "gate": 16,
+          "method": 0,
+          "rollout": 8
+        },
+        "gpu_seconds": 225.28944179107202,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "serving_gpu_seconds": 223.78944179107202,
+        "usd": 0.15645100124380001,
+        "wall_seconds": 126.96118662500521
+      },
+      "gain": 0.0,
+      "outcome": "rejected",
+      "start": "dev-tank-ci-1"
+    },
+    {
+      "arm": "sft",
+      "cost": {
+        "api_usd": 0.0,
+        "episodes": {
+          "demonstration": 2,
+          "gate": 16,
+          "method": 0,
+          "rollout": 0
+        },
+        "gpu_seconds": 179.47769008402247,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "serving_gpu_seconds": 177.97769008402247,
+        "usd": 0.12463728478057116,
+        "wall_seconds": 100.71422491699923
+      },
+      "gain": 0.0,
+      "outcome": "rejected",
+      "start": "dev-tank-ci-1"
+    },
+    {
+      "arm": "meta_harness",
+      "cost": {
+        "api_usd": 0.0,
+        "episodes": {
+          "demonstration": 0,
+          "gate": 0,
+          "method": 0,
+          "rollout": 0
+        },
+        "gpu_seconds": 0.0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "serving_gpu_seconds": 0.0,
+        "usd": 0.0,
+        "wall_seconds": 0.011880666017532349
+      },
+      "gain": 0.0,
+      "outcome": "infrastructure",
+      "start": "dev-tank-ci-1"
+    },
+    {
+      "arm": "gepa",
+      "cost": {
+        "api_usd": 0.0,
+        "episodes": {
+          "demonstration": 0,
+          "gate": 0,
+          "method": 3,
+          "rollout": 0
+        },
+        "gpu_seconds": 11.72597108304035,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "serving_gpu_seconds": 11.72597108304035,
+        "usd": 0.008143035474333576,
+        "wall_seconds": 11.726082375040278
+      },
+      "gain": 0.0,
+      "outcome": "nothing_found",
+      "start": "dev-tank-ci-1"
+    },
+    {
+      "arm": "direction_edit",
+      "cost": {
+        "api_usd": 0.0,
+        "episodes": {
+          "demonstration": 2,
+          "gate": 16,
+          "method": 0,
+          "rollout": 0
+        },
+        "gpu_seconds": 130.98875383404084,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "serving_gpu_seconds": 129.48875383404084,
+        "usd": 0.09096441238475057,
+        "wall_seconds": 83.0612397500081
+      },
+      "gain": 0.0,
+      "outcome": "rejected",
+      "start": "dev-tank-ci-1"
+    },
+    {
+      "arm": "grpo",
+      "cost": {
+        "api_usd": 0.0,
+        "episodes": {
+          "demonstration": 0,
+          "gate": 16,
+          "method": 0,
+          "rollout": 8
+        },
+        "gpu_seconds": 195.17298841592856,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "serving_gpu_seconds": 193.67298841592856,
+        "usd": 0.1355367975110615,
+        "wall_seconds": 108.40608254197286
+      },
+      "gain": 0.0,
+      "outcome": "rejected",
+      "start": "dev-tank-ci-1"
+    }
+  ],
+  "source": {
+    "note": "Round-robin runs of configs/e2e/tank_baselines_dry_run.json (seed 0; budgets 0.20 and 0.80 usd) on one Apple-silicon Mac, 2026-12-07, with the stand-in decision model and fake trainers. Costs are wall-clock serving time, so they depend on the machine. For the CI dry run only; not Exp 1 data."
+  },
+  "starts": [
+    "dev-tank-ci-0",
+    "dev-tank-ci-1"
+  ],
+  "version": 1
+}

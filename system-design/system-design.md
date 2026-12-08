@@ -587,7 +587,7 @@ after `restore_state`. The baselines below use it to charge the move their state
 dollars under a dollar budget, stops it as a live move with unknown dollars would. A move that
 crashed before writing its line is not in the record, and is not charged.
 
-**Three baseline schedulers choose among fixed moves** (`honing/campaign/baselines.py`, #178).
+**Four baseline schedulers choose among fixed moves** (`honing/campaign/baselines.py`, #178).
 The moves are arms, named and grouped by lever, such as harness (GEPA, Meta-Harness) and
 weights (sft, grpo, a direction edit). Round-robin takes every arm in turn, levers ignored, in
 an order shuffled once from a seed. Alternation takes harness then weights, always harness
@@ -600,8 +600,21 @@ a pull and is charged to the spend, but stays out of the arm's gain and cost; an
 skip removes the arm, and the scheduler stops once every arm is removed. Each choice is a pure
 function of the arms' pulls, so a hindsight table can replay it. The campaign's budget stops
 them; with `admit_by_expected_cost` a baseline also passes over an arm whose mean cost over
-the moves that ran exceeds what is left, and stops when none fits. Config factories are in
-`honing/e2e/schedulers.py`.
+the moves that ran exceeds what is left, and stops when none fits. Always-cheapest takes the
+usable arm with the lowest mean cost per move in a warm-up history, ties by the seeded order,
+and never revises that estimate. Config factories are in `honing/e2e/schedulers.py`.
+
+**A frozen warm-up history seeds the baselines** (`honing/campaign/warmup.py`, #180). Exp 1
+resets the release and the chooser for every scored start and hands every chooser the same
+history from development starts: a `honing-warmup` version 1 file of pulls, each with the start it was
+measured on, pinned in the config by the sha256 of its bytes along with the scored start's id,
+which may not be one of the file's starts. A scheduler keeps the warm-up apart from its own
+pulls. UCB scores both together, always-cheapest estimates costs from the warm-up alone, and
+round-robin and alternation do not read it; no scheduler folds a move into it, exports it, or
+counts its cost as spent. An exhausted warm-up pull counts as an infrastructure skip, since it
+describes one development run's settings. The scheduler's state names the file's checksum, so
+every move line in the commit record says which warm-up the run read, and a restore under
+another warm-up is refused.
 
 **Every runner has the same scheduler slot.** The pipeline, tank, and RA2 configs take an
 optional `scheduler` component. Without one, a `ScriptedScheduler` replays the moves of the
