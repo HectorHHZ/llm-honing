@@ -28,7 +28,8 @@
 // name their decision by `decision`. scripts/raw-states.mjs re-renders, replays, and labels a run from these
 // files. A row also names the branch its request was in (`branch`, null for a request of its own), as the decision
 // server's Reef record does, and its `action` (scripts/actions.mjs): how the choice was drawn, the action applied,
-// and the controller's reason when they differ (#259).
+// and the controller's reason when they differ (#259). Its `reply` is what the decision server's reply says the
+// model was given (decideReply below), the same three the server's Reef record keeps.
 //
 // --out (which must not exist) receives manifest.json, decisions.jsonl (one row per question set the agent was
 // asked, with the state, questions, answers, and executed choice), events.jsonl, and result.json; a run that
@@ -104,6 +105,19 @@ export const TAG_NAMES = [
 // What an episode was played for: SPLITS in honing/backends/reef/records.py.
 export const SPLITS = ["train", "val", "heldout", "demonstration"];
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+// What a decision row keeps of the reply to its request, as decide_reply in honing/backends/reef/records.py keeps
+// it in the server's Reef record (#259): the SHA-256 of the state text the model was given (the row's contextParts
+// hold the text), what packing trimmed, and the per-question token audit. null when the reply does not say.
+export const decideReply = (call) =>
+    typeof call.stateText === "string" &&
+    call.trimmed != null &&
+    call.tokenAudit != null
+        ? {
+              stateTextSha256: sha256(call.stateText),
+              trimmed: call.trimmed,
+              tokenAudit: call.tokenAudit,
+          }
+        : null;
 // The match asks with no network delay: game time stops while a seat waits.
 const RTT_MS = 0;
 // states.jsonl: a header line with the harness the round was played under,
@@ -472,6 +486,7 @@ export async function playMatch({
             },
             questions: call.questions,
             answers: call.answers,
+            reply: decideReply(call),
             chosen: Object.fromEntries(
                 Object.keys(call.questions).map((head) => [
                     head,

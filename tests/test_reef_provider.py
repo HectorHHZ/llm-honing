@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -68,12 +69,28 @@ EVALUATION = {**GREEDY, "eligibility": "ineligible", "eligibility_reason": "eval
 FORCED = {**SAMPLED, "sampled_from": None, "eligibility": "ineligible", "eligibility_reason": "forced"}
 
 
+def replied(row: dict[str, Any]) -> dict[str, Any]:
+    """``row`` as a match writes it since rows keep what the reply said the model was given (#259)."""
+    state = row["contextParts"]["essential"][0]
+    audit = {key: {"inputTokens": 1} for key in row["questions"]}
+    return {
+        **row,
+        "reply": {"stateTextSha256": hashlib.sha256(state.encode()).hexdigest(), "trimmed": [], "tokenAudit": audit},
+    }
+
+
 def trajectory(
-    log: Path, action: dict[str, Any] | None = SAMPLED, version: int = EPISODE_VERSION, split: str | None = "train"
+    log: Path,
+    action: dict[str, Any] | None = SAMPLED,
+    version: int = EPISODE_VERSION,
+    split: str | None = "train",
+    with_reply: bool = False,
 ) -> dict[str, Any]:
     """One episode as ``DecisionEpisodeSamples`` (``integrations/reef/processor.py``) makes it, from a report of
-    ``version`` whose rows record ``action`` (a fixture's rows predate actions), played as ``split``."""
+    ``version`` whose rows record ``action`` (a fixture's rows predate actions), played as ``split``, its records
+    keeping their reply when ``with_reply``."""
     rows = [{**json.loads(line), "action": action} for line in log.read_text().splitlines() if line.strip()]
+    rows = [replied(row) for row in rows] if with_reply else rows
     report = EpisodeReport.from_rows(rows, episode=log.parent.name, score=score(log), task=tags(log)["task"])
     sent = report.to_record()["payload"]["metadata"]["honing"]
     references = zip(report.references, sent["chosen"], sent["actions"], strict=True)
@@ -145,6 +162,14 @@ def expected(logs: list[Path], *, behavior: bool) -> list[Any]:
             policy_checksum=POLICY,
         )
     ]
+
+
+@pytest.mark.unit
+def test_records_that_kept_their_reply_give_the_same_decisions(tmp_path: Path) -> None:
+    job = spool_job(tmp_path, "a", FIXTURES, "2026-11-25T00:00:00+00:00", with_reply=True)
+    step = job["samples"][0]["trajectory"]["steps"][0]["extra"]["honing"]
+    assert step["version"] == 2 and set(step["reply"]) == {"stateTextSha256", "trimmed", "tokenAudit"}
+    assert list(decisions_from_job(job, behavior=True)) == expected(FIXTURES, behavior=True)
 
 
 @pytest.mark.unit

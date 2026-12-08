@@ -6,6 +6,7 @@ Tests that talk to Reef use the fake in ``tests/fakes/reef.py``, or a real Reef 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -28,7 +29,7 @@ pytest.importorskip("reef_client")
 
 from honing.backends.jev.server import DecisionServer
 from honing.backends.reef.recorder import ReefRecorder, backoff_seconds, decision_records, request_tags
-from honing.backends.reef.records import RecordedDecision, decision_record_id
+from honing.backends.reef.records import RecordedDecision, decide_reply, decision_record_id
 from tests.fakes.reef import FakeReef
 from tests.fakes.tank import ForecastModel
 
@@ -56,6 +57,14 @@ class ProbabilityModel:
             probabilities = {o: (0.75 if i == 0 else 0.25 / (len(options) - 1)) for i, o in enumerate(options)}
             answers[key] = {"type": "choice", "choice": options[0], "probabilities": probabilities}
         return {"answers": answers, "stateText": "\n".join(parts.get("essential", []))}
+
+
+class PackingModel(ProbabilityModel):
+    """Also says what the model was given, as a Jev model does: what packing trimmed and a token audit per question."""
+
+    def predict(self, parts: Mapping[str, Any], questions: Mapping[str, Any]) -> Mapping[str, object]:
+        audit = {key: {"inputTokens": 40 + len(key), "stateTruncated": False} for key in questions}
+        return {**super().predict(parts, questions), "trimmed": [], "tokenAudit": audit}
 
 
 class Store:
@@ -175,6 +184,21 @@ def test_a_request_and_each_branch_are_one_record_each_with_the_branch_named() -
 
 
 @pytest.mark.unit
+def test_each_record_keeps_what_its_own_reply_said_the_model_was_given() -> None:
+    said = {"stateText": "state m", "trimmed": [{"section": "logs", "text": "old"}], "tokenAudit": {"root": {}}}
+    branch_said = {"stateText": "f", "trimmed": [], "tokenAudit": {"root": {"inputTokens": 3}}}
+    sent = body("m", fire={"id": "m:weapon:fire", "parts": {"essential": ["f"]}, "questions": QUESTION})
+    answered = {**reply("power", branches={"fire": {**reply("wait"), **branch_said}}), **said}
+    records, skipped = decision_records(sent, answered, TAGS)
+    assert skipped == []
+    assert [r.reply for r in records] == [decide_reply(said), decide_reply(branch_said)]
+    assert records[0].reply is not None and records[0].payload()["honing"]["version"] == 2
+    # A reply that does not say what the model was given makes the record it made before.
+    [plain], _ = decision_records(body(), reply("power"), TAGS)
+    assert plain.reply is None and plain.payload()["honing"]["version"] == 1
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("request_id", "recorded"), [(7, "7"), (0, "0"), ("blue-1:motion", "blue-1:motion"), (True, None), (1.0, None)]
 )
@@ -255,6 +279,23 @@ def test_every_answered_request_and_branch_is_one_reef_record_of_what_was_asked_
         "pending_records": 0,
         "pending_bytes": 0,
     }
+
+
+@pytest.mark.integration
+def test_a_served_record_keeps_the_state_text_s_sha256_the_trim_and_the_token_audit(
+    serve: Any, reef: Store, scenario: str
+) -> None:
+    server = serve(PackingModel(), recorder(reef.url, scenario))
+    sent = body("m", x={"id": "m:x", "parts": {"essential": ["x"]}, "questions": QUESTION})
+    status, answer = decide(server.url, sent, TAGS)
+    assert status == 200
+    wait_for(lambda: health(server.url)["reef"]["sent"] == 2)
+    for request_id, said in (("m", answer), ("m:x", answer["branches"]["x"])):
+        stored = reef.payload(scenario, decision_record_id("ep-1", request_id))
+        assert stored is not None and stored["honing"]["version"] == 2
+        kept = RecordedDecision.from_payload(stored).reply
+        assert kept == decide_reply(said)
+        assert kept is not None and kept["stateTextSha256"] == hashlib.sha256(said["stateText"].encode()).hexdigest()
 
 
 @pytest.mark.integration
@@ -582,5 +623,7 @@ def test_every_request_of_a_tank_round_is_one_reef_record_matching_its_decision_
         assert stored is not None, row["request_id"]
         assert RecordedDecision.from_payload(stored) == RecordedDecision.from_row(row, tags)
     assert any(row["branch"] is not None for row in rows)
+    # Both sides keep what the reply said the model was given, and agree on it (#259).
+    assert all(row["reply"] is not None and row["reply"]["tokenAudit"] for row in rows)
     # Every request the server answered is a record: the rows' requests, and the weapon branches the game did not use.
     assert counts["sent"] > len(rows)
