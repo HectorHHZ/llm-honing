@@ -19,9 +19,11 @@ from reef.train.types import JobData, Sample, TrajectorySample
 DECISION_FORMAT = "honing-decision"
 EPISODE_FORMAT = "honing-episode"
 LABEL_FORMAT = "honing-label"
-DECISION_VERSIONS = (1,)
-#: Version 2 reports add each decision's action (#259); version 1 reports still make samples.
-EPISODE_VERSIONS = (1, 2)
+#: Version 2 records add what the server says the model was given (#259); version 1 records still make steps.
+DECISION_VERSIONS = (1, 2)
+#: Version 2 reports add each decision's action, version 3 the files the episode left (#259); every version still
+#: makes samples.
+EPISODE_VERSIONS = (1, 2, 3)
 #: The ATIF version of Reef's own trajectories at bc8c150 (reef/core/trajectories.py).
 ATIF_VERSION = "ATIF-v1.7"
 
