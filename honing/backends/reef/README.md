@@ -37,6 +37,24 @@ whatever has an order (the parts, the questions, each question's options) is a
 list of `[name, value]` pairs, and a sample's options keep that order.
 `branch` names the branch the request was in, or is `null`.
 
+A record whose reply said what the model was given is version 2 and adds
+`reply` (#259):
+
+```json
+"reply": {
+  "stateTextSha256": "...",
+  "trimmed": [{"section": "logs", "text": "..."}],
+  "tokenAudit": {"motion": {"stateTokens": 0, "stateRoom": 0, "inputTokens": 0, "options": 0, "stateTruncated": false}}
+}
+```
+
+`stateTextSha256` is the SHA-256 of the reply's `stateText`. The record's
+parts hold the state, so a reader packs them as the server does and compares.
+`trimmed` and `tokenAudit` are as the server sent them, one audit per
+question. A match keeps the same in each `decisions.jsonl` row (`reply`), so
+an imported round's records equal the live ones. A reply without them makes a
+version 1 record, unchanged, and both versions read.
+
 **An episode report** is the grade of one episode, posted to `/reef/report`:
 
 ```json
@@ -111,6 +129,31 @@ stays `behavior`, so a recipe can filter it later.
 A version 1 report still reads, with every action `null`, and none of its
 decisions is a behavior sample.
 
+**Artifacts.** A report of a run that left files names them, and is version 3
+(#259):
+
+```json
+"artifacts": [
+  {"kind": "manifest", "location": "manifest.json", "format_version": 1, "sha256": "..."},
+  {"kind": "raw_states", "location": "states.jsonl", "format_version": 1, "sha256": "..."}
+]
+```
+
+`kind` is `manifest` (the game sources, harness files, model and controller
+settings the round was played with), `decisions` (the rows, with the
+controller history), `raw_states` (what a trace's `state_ref` names, #214),
+`events` (the game's native actions and events, forced, scripted and human
+ones too) or `result`. A replay starts from the raw states and is checked
+against the events and the result (`raw-states.mjs replay` in
+`integrations/tank-war`). `location` is relative to the run directory,
+`format_version` is the file's own (`states.jsonl` gives it in its header
+line), and `sha256` hashes its bytes. A tank round's refs come from its
+manifest's `outputs` (`artifacts.run_artifacts`). An output that changed
+after the round is refused, so a report never names it, and
+`check_artifacts` checks the files wherever the run is kept. A run whose
+manifest lists no outputs (an RA2 run) names none, and its report stays
+version 2. Versions 1 and 2 read with no artifacts.
+
 **Ids.** A decision record's id is the first 32 hex digits of a SHA-256 over
 the format, the id version (1, not the payload's), the `episode` tag and the
 request's `id`. A report's id hashes the episode alone, so a version 2 report
@@ -132,7 +175,10 @@ was played for: `train`, `val` (a gate's rounds), `heldout`, or
 rounds). The tank runner sets it from the task's split in the suite, and
 `import_tank_runs.py` from the run's manifest or `--split`, refusing a
 different one. Only `train` and `demonstration` episodes train; one with no
-split never does (#259). A game outside a campaign tags `game`,
+split never does (#259). A round already in a scenario cannot gain a split,
+or a newer report, by importing it again: the ids leave tags and versions
+out, so Reef refuses each changed record (409). Import it under a new
+`--scenario`. A game outside a campaign tags `game`,
 and its Reef scenario names the rest. Records carry their tags in
 `metadata.tags`, where Reef stores an inference's `x-reef-tag-*` headers, so
 one import batch can hold several episodes. A chat call that Reef serves

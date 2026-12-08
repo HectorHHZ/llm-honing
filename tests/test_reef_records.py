@@ -12,21 +12,24 @@ from typing import Any
 import pytest
 
 from honing.backends.reef import (
+    DECISION_FORMAT,
     EPISODE_FORMAT,
     EPISODE_VERSION,
     MAX_BATCH_RECORDS,
     SPLITS,
     TRAINING_SPLITS,
+    ArtifactRef,
     DecisionAction,
     EpisodeReport,
     Override,
     RecordedDecision,
     batches,
+    decide_reply,
     decision_record_id,
     episode_report_id,
     tag_headers,
 )
-from honing.backends.reef.tank import run_tags
+from honing.backends.reef.tank import run_records, run_tags
 from honing.backends.tank.decisions import decisions_from_log
 from honing.core import ContractError
 
@@ -182,7 +185,8 @@ def test_a_record_without_a_probability_per_option_is_refused() -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda p: p["honing"].update(version=2), "version 2"),
+        (lambda p: p["honing"].update(version=3), "version 3"),
+        (lambda p: p["honing"].update(version=2), "has keys"),
         (lambda p: p["honing"].update(format="other"), "not a honing-decision"),
         (lambda p: p["honing"].update(extra=1), "has keys"),
         (lambda p: p.pop("metadata"), "metadata.tags"),
@@ -309,7 +313,8 @@ def test_a_report_keeps_selected_and_applied_apart_and_reads_back_whole() -> Non
     )
     report = projected_report(PROJECTED, applied_as_selected, None)
     payload = through_json(report.payload())
-    assert payload["metadata"]["honing"]["version"] == EPISODE_VERSION == 2
+    # Without artifacts a report is still version 2, as #274 wrote it.
+    assert payload["metadata"]["honing"]["version"] == 2 and EPISODE_VERSION == 3
     assert payload["metadata"]["honing"]["chosen"] == [{"motion": "forward_left"}] * 3
     assert payload["metadata"]["honing"]["actions"] == [PROJECTED, applied_as_selected, None]
     assert EpisodeReport.from_payload(payload) == report
@@ -401,3 +406,149 @@ def test_a_row_names_its_branch_and_an_older_row_reads_as_no_branch() -> None:
     assert kept.branch == "forward_left"
     assert RecordedDecision.from_payload(through_json(kept.payload())) == kept
     assert RecordedDecision.from_row({**row, "branch": None}, TAGS).branch is None
+
+
+# What a decision record keeps of its reply, and the files a report names (#259 point 3).
+
+
+#: A reply as a Jev server sends it, for the first fixture row's request.
+def jev_reply(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["request_id"],
+        "answers": row["answers"],
+        "stateText": "\n".join(row["contextParts"]["essential"]),
+        "trimmed": [{"section": "logs", "text": "an old log line"}],
+        "tokenAudit": {key: {"inputTokens": 310, "stateTruncated": False} for key in row["questions"]},
+        "modelResult": {"probabilities": [[0.25, 0.75]]},
+        "latencyMs": 12.5,
+    }
+
+
+@pytest.mark.unit
+def test_a_record_keeps_what_the_reply_said_the_model_was_given_as_version_2() -> None:
+    row = rows(FIXTURES[0])[0]
+    kept = decide_reply(jev_reply(row))
+    assert kept == {
+        "stateTextSha256": hashlib.sha256(row["contextParts"]["essential"][0].encode("utf-8")).hexdigest(),
+        "trimmed": [{"section": "logs", "text": "an old log line"}],
+        "tokenAudit": jev_reply(row)["tokenAudit"],
+    }
+    decision = RecordedDecision.from_row({**row, "reply": kept}, TAGS)
+    payload = through_json(decision.payload())
+    assert payload["honing"]["version"] == 2 and payload["honing"]["reply"] == kept
+    assert RecordedDecision.from_payload(payload) == decision
+    # The id does not move with the version, so a resend of either is a retry of its own record.
+    assert decision.record_id == RecordedDecision.from_row(row, TAGS).record_id
+
+
+@pytest.mark.unit
+def test_a_record_without_a_reply_is_still_version_1_unchanged() -> None:
+    row = rows(FIXTURES[0])[0]
+    assert "reply" not in row and decide_reply({"stateText": "s", "trimmed": []}) is None
+    decision = RecordedDecision.from_row(row, TAGS)
+    payload = through_json(decision.payload())
+    assert payload["honing"]["version"] == 1 and "reply" not in payload["honing"]
+    assert RecordedDecision.from_payload(payload) == decision and decision.reply is None
+    assert RecordedDecision.from_row({**row, "reply": None}, TAGS) == decision
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda r: r.update(stateTextSha256="ABC"), "not a SHA-256"),
+        (lambda r: r.update(trimmed=[{"section": "logs"}]), "list of"),
+        (lambda r: r.update(tokenAudit={"elsewhere": {}}), "one entry per question"),
+        (lambda r: r.update(tokenAudit=dict.fromkeys(r["tokenAudit"], 1)), "entries are objects"),
+        (lambda r: r.update(extra=1), "has keys"),
+    ],
+)
+def test_a_reply_that_does_not_fit_its_record_is_refused(change: Any, message: str) -> None:
+    row = rows(FIXTURES[0])[0]
+    kept = decide_reply(jev_reply(row))
+    assert kept is not None
+    change(kept)
+    with pytest.raises(ContractError, match=message):
+        RecordedDecision.from_row({**row, "reply": kept}, TAGS)
+
+
+@pytest.mark.unit
+def test_a_version_2_record_without_its_reply_is_refused() -> None:
+    row = rows(FIXTURES[0])[0]
+    payload = through_json(RecordedDecision.from_row({**row, "reply": decide_reply(jev_reply(row))}, TAGS).payload())
+    payload["honing"]["reply"] = None
+    with pytest.raises(ContractError, match=f"version 2 {DECISION_FORMAT} record holds a reply"):
+        RecordedDecision.from_payload(payload)
+
+
+def ref(location: str = "states.jsonl", **changes: Any) -> ArtifactRef:
+    return ArtifactRef(
+        **{"kind": "raw_states", "location": location, "format_version": 1, "sha256": "a" * 64, **changes}
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"kind": "screenshot"}, "artifact kind"),
+        ({"location": "/runs/x/states.jsonl"}, "not a path under"),
+        ({"location": "../other/states.jsonl"}, "not a path under"),
+        ({"location": "a//b"}, "not a path under"),
+        ({"location": "a\\b"}, "not a path under"),
+        ({"format_version": True}, "positive integer"),
+        ({"format_version": 0}, "positive integer"),
+        ({"sha256": "A" * 64}, "lowercase hex"),
+        ({"sha256": "a" * 63}, "lowercase hex"),
+    ],
+)
+def test_an_artifact_ref_is_refused(changes: dict[str, Any], message: str) -> None:
+    with pytest.raises(ContractError, match=message):
+        ref(**changes)
+
+
+@pytest.mark.unit
+def test_a_report_names_its_artifacts_as_version_3_and_reads_back() -> None:
+    artifacts = (ref("manifest.json", kind="manifest"), ref("states.jsonl", format_version=2))
+    report = EpisodeReport(episode="ep", score=1.0, decisions=(("a", {"q": "x"}),), artifacts=artifacts)
+    payload = through_json(report.payload())
+    assert payload["metadata"]["honing"]["version"] == EPISODE_VERSION == 3
+    assert payload["metadata"]["honing"]["artifacts"] == [artifact.to_json() for artifact in artifacts]
+    assert EpisodeReport.from_payload(payload) == report
+    with pytest.raises(ContractError, match="each artifact once"):
+        EpisodeReport(episode="ep", score=1.0, artifacts=(ref(), ref(kind="events")))
+    for artifacts_given, message in (([], "names its artifacts"), ([{"kind": "manifest"}], "artifact ref has keys")):
+        changed = through_json(payload)
+        changed["metadata"]["honing"]["artifacts"] = artifacts_given
+        with pytest.raises(ContractError, match=message):
+            EpisodeReport.from_payload(changed)
+
+
+@pytest.mark.unit
+def test_a_version_1_or_2_report_reads_with_no_artifacts() -> None:
+    report = EpisodeReport(episode="ep", score=1.0, decisions=(("a", {"q": "x"}),))
+    payload = through_json(report.payload())
+    assert payload["metadata"]["honing"]["version"] == 2 and "artifacts" not in payload["metadata"]["honing"]
+    assert EpisodeReport.from_payload(payload).artifacts == ()
+    with pytest.raises(ContractError, match="has keys"):
+        payload["metadata"]["honing"]["artifacts"] = [ref().to_json()]
+        EpisodeReport.from_payload(payload)
+
+
+@pytest.mark.unit
+def test_an_imported_tank_run_names_the_files_its_round_left(tmp_path: Path) -> None:
+    run = tmp_path / "tank-s3114"
+    shutil.copytree(FIXTURES[0].parent, run)
+    *_, report = run_records(run, run_tags(run))
+    artifacts = report["payload"]["metadata"]["honing"]["artifacts"]
+    outputs = json.loads((run / "manifest.json").read_text())["outputs"]
+    assert [(a["kind"], a["location"]) for a in artifacts] == [("manifest", "manifest.json")] + [
+        ({"decisions.jsonl": "decisions", "events.jsonl": "events", "result.json": "result"}[name], name)
+        for name in outputs
+    ]
+    assert all(a["sha256"] == outputs[a["location"]] for a in artifacts[1:])
+    # A file that changed after the round is refused, so a report never names it.
+    with (run / "events.jsonl").open("a") as events:
+        events.write("{}\n")
+    with pytest.raises(ContractError, match=r"events\.jsonl changed after the round"):
+        run_records(run, run_tags(run))

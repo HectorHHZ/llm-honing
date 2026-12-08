@@ -10,6 +10,9 @@ thread reads the run directory and posts one report to ``POST /reef/report``:
   ``decisions.jsonl`` row, in play order, with the row's ``chosen`` (the
   policy's draw, before safety changed anything). Its id is
   :func:`~honing.backends.reef.records.episode_report_id`, so a resend is a retry.
+  It names the files the run left
+  (:func:`~honing.backends.reef.artifacts.run_artifacts`); a run whose outputs
+  changed after the round is ``invalid``.
 - **The episode** is the ``episode`` tag in ``manifest.json``'s ``reef_tags``,
   which the match process keeps (#223). A run without one made no records to
   reference: it is skipped and counted (``skipped_no_tags``), and its grade is
@@ -49,6 +52,7 @@ from pathlib import Path
 
 from reef_client import ReefClient, ReefClientError
 
+from honing.backends.reef.artifacts import run_artifacts
 from honing.backends.reef.recorder import _UNAVAILABLE, backoff_seconds
 from honing.backends.reef.records import EpisodeReport
 from honing.core import ContractError, EpisodeOutcome, Grade, Task, TaskGrader
@@ -104,7 +108,12 @@ def episode_report(task: Task, outcome: EpisodeOutcome, grade: Grade) -> Episode
         if not rows:
             return Skipped("no_decisions", f"{run}/decisions.jsonl has no rows")
         return EpisodeReport.from_rows(
-            rows, episode=episode, score=grade.score, feedback=grade.feedback, task=task.task_id
+            rows,
+            episode=episode,
+            score=grade.score,
+            feedback=grade.feedback,
+            task=task.task_id,
+            artifacts=run_artifacts(run),
         )
     except (ContractError, KeyError, TypeError, AttributeError, ValueError) as error:
         return Skipped("invalid", f"{run}: {type(error).__name__}: {error}")

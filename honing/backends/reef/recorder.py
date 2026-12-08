@@ -46,7 +46,7 @@ from typing import Any
 
 from reef_client import ReefClient, ReefClientError
 
-from honing.backends.reef.records import TAG_HEADER_PREFIX, TAG_NAMES, RecordedDecision, batches
+from honing.backends.reef.records import TAG_HEADER_PREFIX, TAG_NAMES, RecordedDecision, batches, decide_reply
 from honing.core import ContractError
 
 logger = logging.getLogger(__name__)
@@ -83,9 +83,11 @@ def decision_records(
     ``request`` and ``response`` are the decide body and the reply as sent.
     The request makes one record, and each of its ``branches`` one more with
     ``branch`` set to its name, since each branch is a request with its own
-    ``id``. A request without an ``episode`` tag makes none: its record could not
-    have a stable id. An integer id is recorded as its decimal string. Any other
-    id that is not a string, or a request #229's checks refuse, is skipped.
+    ``id``. Each record keeps what its reply says the model was given
+    (:func:`~honing.backends.reef.records.decide_reply`), when it says. A
+    request without an ``episode`` tag makes none: its record could not have a
+    stable id. An integer id is recorded as its decimal string. Any other id
+    that is not a string, or a request #229's checks refuse, is skipped.
 
     This is the one place that maps a request to records, so recording one
     record per question would change only this function.
@@ -115,6 +117,7 @@ def decision_records(
                     answers=reply.get("answers"),  # type: ignore[arg-type]
                     tags=tags,
                     branch=name,
+                    reply=decide_reply(reply),
                 )
             )
         except (ContractError, AttributeError, TypeError) as error:
