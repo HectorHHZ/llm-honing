@@ -29,6 +29,11 @@ and read by no chooser. Every arm needs at least one pull that ran (neither an
 infrastructure nor an exhausted skip), and the scored start may not be one of
 the ``starts``.
 
+The scored start's id is a label the config declares (``warmup.scored_start``).
+Nothing yet checks it against the start the campaign actually runs from, or
+against its scenario group, so a config can name any id absent from
+``starts`` and pass.
+
 An exhausted pull says a method could not run again under one development
 run's settings, not that it cannot run here, so the warm-up counts it as an
 infrastructure skip: a pull, with no gain or cost, and the arm stays

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -49,14 +50,22 @@ def _run(tmp_path: Path, factory: str, limit: float) -> Path:
 def test_each_baseline_runs_the_config_to_its_budget_and_the_four_spend_alike(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The stand-in match's moves cost about a tenth of a cent each, in serving time.
+    # A move's serving time, and so its dollars, depend on the machine; how many moves fit in $0.004 does too, so the
+    # count is checked under fixed costs in test_each_baseline_runs_until_the_spend_reaches_its_limit.
     works = [_run(tmp_path, factory, limit=0.004) for factory in FACTORIES]
 
     for work in works:
         assert problems(work, []) == []
         summary = json.loads((work / "summary.json").read_text())
-        assert summary["budget"]["stopped"] == "limit"
-        assert len(summary["steps"]) >= 3
+        budget, costs = summary["budget"], [step["cost"]["usd"] for step in summary["steps"]]
+        assert budget["stopped"] == "limit"
+        assert costs and all(cost > 0 for cost in costs)
+        # The spend is the moves' costs, and the last move was admitted while the spend was under the limit.
+        assert budget["spent"] == pytest.approx(math.fsum(costs))
+        assert budget["spent"] >= budget["limit"] > budget["spent"] - costs[-1]
+        assert budget["overshoot"] == pytest.approx(budget["spent"] - budget["limit"])
+        lines = [json.loads(line) for line in (work / "releases/commits.jsonl").read_text().splitlines()][1:]
+        assert [line["cost"]["usd"] for line in lines] == pytest.approx(costs)
     assert budget_problems(works) == []
     assert check_equal_budget([str(work) for work in works]) == 0
     assert "within one move of each other" in capsys.readouterr().out

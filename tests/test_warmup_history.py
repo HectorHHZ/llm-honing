@@ -35,6 +35,7 @@ from honing.campaign.cost import CampaignBudget
 from honing.campaign.warmup import WARMUP_FORMAT, WarmupPull
 from honing.core import SCHEDULER_STATE_VERSION_KEY, CampaignRuleError, CampaignState, ContractError, MoveCost
 from honing.e2e import schedulers
+from honing.release import read_record
 from tests.fakes.builder import build_campaign
 from tests.test_baseline_schedulers import ARMS, CAMPAIGN_ARMS, NAMES, _drive
 
@@ -210,6 +211,27 @@ def test_the_warmup_s_cost_is_never_counted_as_spent(kind: type[Baseline], head_
 
     # The first move fits; after it, $1 is spent and nothing is left for a second.
     assert len(_drive(scheduler, head_state, _published, 3)) == 1
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("kind", [RoundRobinScheduler, AlternationScheduler, UCBScheduler, CheapestScheduler])
+def test_each_baseline_runs_until_the_spend_reaches_its_limit(kind: type[Baseline], tmp_path: Path) -> None:
+    # Fixed costs: a train move is 15 GPU seconds at $2 an hour, and a harness move is free. A limit of three train
+    # moves' dollars admits at least three moves, whatever order the baseline takes them in.
+    train_usd = 15 * 2.0 / 3600
+    budget = CampaignBudget(unit="usd", limit=3 * train_usd, gpu_hour_usd=2.0)
+    fixture = build_campaign(tmp_path / "run", budget=budget, gpu_seconds_per_step=1.5)
+    warmup = _history(_wp("verify", usd=1.0), _wp("train", usd=0.5))
+
+    outcomes = fixture.campaign.run(kind(CAMPAIGN_ARMS, warmup=warmup, seed=1), max_steps=50)
+
+    report = fixture.campaign.budget_report()
+    assert report is not None and report["stopped"] == "limit"
+    assert [outcome.cost.usd for outcome in outcomes if outcome.move.kind == "train"] == [  # type: ignore[union-attr]
+        pytest.approx(train_usd)
+    ] * 3
+    assert len(outcomes) >= 3
+    assert report["spent"] == pytest.approx(3 * train_usd)
 
 
 # ------------------------------------------------------------------ I: one warm-up for every chooser
@@ -434,9 +456,24 @@ def test_make_warmup_builds_a_loadable_file_from_a_record(tmp_path: Path, capsys
     assert [entry.pull for entry in history.pulls] == [
         pull_from_line(arm, line) for arm, line in zip(arms, lines, strict=True)
     ]
-    # With an arm given, every move of the record is that arm's.
-    assert make_warmup(["--out", str(out), "--record", "dev-b", str(record), "train"]) == 0
-    assert {entry["arm"] for entry in json.loads(out.read_text())["pulls"]} == {"train"}
+    # With an arm given, every move of a record whose lines name no scheduler's arm is that arm's.
+    bare = tmp_path / "bare.jsonl"
+    bare.write_text("".join(json.dumps({**line, "scheduler_state": None}) + "\n" for line in read_record(record)))
+    assert make_warmup(["--out", str(out), "--record", "dev-b", str(bare), "train"]) == 0
+    assert [entry["arm"] for entry in json.loads(out.read_text())["pulls"]] == ["train"] * len(lines)
+
+
+@pytest.mark.unit
+def test_make_warmup_refuses_an_arm_the_record_s_scheduler_did_not_choose(tmp_path: Path) -> None:
+    fixture = build_campaign(tmp_path / "dev", budget=CampaignBudget(unit="usd", limit=1000.0, gpu_hour_usd=2.0))
+    fixture.campaign.run(RoundRobinScheduler(CAMPAIGN_ARMS), max_steps=2)
+    record = fixture.campaign.chain.record_path
+    out = tmp_path / "warmup.json"
+
+    # Round-robin chose verify, then train: a recorded verify move may not be imported as a train pull.
+    with pytest.raises(ContractError, match=r"line 2 \(\w+\) is the scheduler's 'verify' move, not the given arm"):
+        make_warmup(["--out", str(out), "--record", "dev-a", str(record), "train"])
+    assert not out.exists()
 
 
 def _run_dir(tmp_path: Path, name: str, warmups: list[dict[str, object] | None]) -> Path:

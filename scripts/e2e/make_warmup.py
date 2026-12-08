@@ -7,7 +7,8 @@ Each ``--record`` names a development start's id and a commit record
 (``releases/commits.jsonl``) run on it. Every move line in the record (a
 publish with a decision, a reject or a skip) becomes one pull, in record order.
 With ``ARM``, every move in that record is that arm's, which fits a record that
-ran one method from a start. Without it, each line must carry a baseline
+ran one method from a start; a line whose baseline scheduler's state names
+another arm is refused. Without it, each line must carry a baseline
 scheduler's state, whose pending choice names the arm. The file is written,
 and its sha256, which a config's ``warmup`` block pins, is printed.
 """
@@ -34,7 +35,12 @@ def pulls_from_record(start: str, record: Path, arm: str | None) -> list[dict[st
         op = line.get("op")
         if op not in ("publish", "reject", "skip") or (op == "publish" and line.get("decision") is None):
             continue
-        name = arm if arm is not None else _pending_arm(line)
+        pending = _pending_arm(line)
+        if arm is not None and pending is not None and pending != arm:
+            raise ContractError(
+                f"{record} line {number} ({op}) is the scheduler's {pending!r} move, not the given arm {arm!r}"
+            )
+        name = arm if arm is not None else pending
         if name is None:
             raise ContractError(f"{record} line {number} ({op}) names no arm; give the record's arm after its path")
         pull = pull_from_line(name, line)
