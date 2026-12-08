@@ -90,8 +90,9 @@ def job_decisions(job: Mapping[str, Any], *, behavior: bool) -> tuple[tuple[Deci
             continue
         for step in trajectory["steps"]:
             honing = step["extra"]["honing"]
+            keys = DECISION_KEYS + (("reply",) if "reply" in honing else ())
             record = RecordedDecision.from_payload(
-                {"honing": {key: honing[key] for key in DECISION_KEYS}, "metadata": {"tags": tags}}
+                {"honing": {key: honing[key] for key in keys}, "metadata": {"tags": tags}}
             )
             action = None if honing.get("action") is None else DecisionAction.from_json(honing["action"])
             if action is not None:

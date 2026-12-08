@@ -11,6 +11,7 @@ import {
     loadHarness,
     parseController,
     parseTags,
+    decideReply,
     CONTROLLER_PATH,
     QUESTIONS_PATH,
     OUTPUTS,
@@ -205,6 +206,31 @@ test("every harness file reaches the model: question text, controller, and opera
         );
         assert.equal(row.chosen.motion, best);
     }
+});
+
+test("a row keeps what the reply said the model was given, as the server's Reef record does (#259)", async (t) => {
+    const { url } = await stubServer(t);
+    const out = await outDir();
+    await playMatch({
+        seed: 2003,
+        seat: "red",
+        out,
+        decisionServer: url,
+        seconds: SECONDS,
+    });
+    const rows = await lines(join(out, "decisions.jsonl"));
+    assert.ok(rows.length > 0);
+    for (const row of rows)
+        assert.deepEqual(row.reply, {
+            stateTextSha256: createHash("sha256")
+                .update(row.contextParts.essential[0], "utf8")
+                .digest("hex"),
+            trimmed: [],
+            tokenAudit: {},
+        });
+    // A reply that does not say what the model was given keeps nothing.
+    assert.equal(decideReply({ stateText: "s", trimmed: [] }), null);
+    assert.equal(decideReply({ trimmed: [], tokenAudit: {} }), null);
 });
 
 test("a sampled round draws choices from the probabilities, reproducibly for one seed", async (t) => {
