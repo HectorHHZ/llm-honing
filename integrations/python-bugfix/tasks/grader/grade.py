@@ -20,11 +20,15 @@ prints goes to stderr. A child that crashes, exits early, writes anything but
 one result line, returns something JSON cannot encode, or runs past the case
 time limit fails that case.
 
-This is not a security boundary. The agent's code still runs as the same user
-as this script, so it can still read the suite's own copy of the cases (through
-a parent process's ``/proc/<pid>/cwd``, for one) or this process's memory
-(``/proc/<pid>/mem``, or a debugger where the system allows one); only a sandbox
-(#16) closes that.
+Each child starts behind ``HONING_AGENT_EXEC``, the prefix the grading sandbox
+gives for running the agent's code. In a grading container
+(``honing/backends/docker/grading.py``) it runs the child as another user, who
+can neither look into this process nor open its files, and cannot write to the
+workspace. On the host (``LocalWorkspace``) it is empty: the agent's code then
+runs as the same user as this script, so it can still read the suite's own
+copy of the cases (through a parent process's ``/proc/<pid>/cwd``, for one) or
+this process's memory (``/proc/<pid>/mem``, or a debugger where the system
+allows one).
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -86,7 +91,7 @@ def run_case(
 ) -> tuple[object, str | None]:
     """Run one call in a child, in ``workspace``. Returns ``(value, None)``, or ``(None, why it failed)``."""
     child = subprocess.Popen(
-        [sys.executable, "-I", "-c", CHILD],
+        [*shlex.split(os.environ.get("HONING_AGENT_EXEC", "")), sys.executable, "-I", "-c", CHILD],
         cwd=workspace,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

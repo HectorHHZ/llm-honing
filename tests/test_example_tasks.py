@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -272,6 +273,32 @@ def _fixed(task_id: str, tmp_path: Path, prefix: str) -> Path:
     module = workspace / f"{task_id}.py"
     module.write_text(prefix + module.read_text())
     return workspace
+
+
+def test_each_case_starts_behind_the_agent_exec_prefix(tmp_path: Path) -> None:
+    # A prefix of two words, the second with a space, as shell words: grade.py must split it, not pass it whole.
+    record = tmp_path / "record.txt"
+    prefix = tmp_path / "prefix.sh"
+    prefix.write_text(f'#!/bin/sh\nprintf "%s\\n" "$1" >> "{record}"\nshift\nexec "$@"\n')
+    prefix.chmod(0o755)
+    grader = tmp_path / "grader"
+    shutil.copytree(SUITE / "grader", grader)
+    workspace = _fixed("clamp", tmp_path, "")
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HONING_WORKSPACE": str(workspace),
+        "HONING_AGENT_EXEC": shlex.join([str(prefix), "one word"]),
+    }
+    done = subprocess.run(
+        [sys.executable, "-I", "grade.py", "cases/clamp.json"],
+        cwd=grader,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(done.stdout.strip().split("\n")[-1]) == {"score": 1.0, "feedback": "3 of 3 tests pass."}
+    assert record.read_text() == "one word\n" * 3
 
 
 def test_the_agents_code_sees_no_honing_variables(tmp_path: Path) -> None:
