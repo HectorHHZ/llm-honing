@@ -48,7 +48,7 @@ from typing import Any, Literal
 
 from honing.backends.tank.e2e import DEFAULT_INTEGRATION, DEFAULT_SUITE, E2EContext
 from honing.backends.tank.gate import refuse_pool_overlap
-from honing.backends.tank.harness import AGENT, CONTROLLER_PATH, QUESTIONS_PATH, seed_harness
+from honing.backends.tank.harness import CONTROLLER_PATH, QUESTIONS_PATH, read_harness, seed_harness
 from honing.backends.tank.runner import TankEpisodeRunner
 from honing.backends.tank.scenarios import SEED_POOLS, TankSuite, load_suite, pool_tasks
 from honing.core import (
@@ -58,7 +58,6 @@ from honing.core import (
     DirectionEditSpec,
     EpisodeRecord,
     EvaluationResult,
-    HarnessFile,
     HarnessSpec,
     ModelSnapshot,
     ModelSource,
@@ -290,16 +289,6 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _read_harness(directory: Path) -> HarnessSpec:
-    """The harness in a directory the runner or ``build-harness-faults.py`` wrote: ``index.json`` and its files."""
-    index = json.loads((directory / "index.json").read_text(encoding="utf-8"))
-    files = tuple(
-        (entry["path"], HarnessFile(entry["kind"], (directory / entry["path"]).read_text(encoding="utf-8")))
-        for entry in index
-    )
-    return HarnessSpec(AGENT, files)
-
-
 def _artifacts(release: Release) -> dict[str, str | None]:
     """The checksum of every part of a release: each harness file, the weights, and the controller switch."""
     artifacts: dict[str, str | None] = {path: _sha256(file.content) for path, file in release.harness.files}
@@ -343,7 +332,7 @@ def build_library(
     for fault in faults:
         recipe: dict[str, object]
         if fault.harness_kind is not None:
-            release = Release(_read_harness(out / "harness-candidates" / fault.harness_kind), clean)
+            release = Release(read_harness(out / "harness-candidates" / fault.harness_kind), clean)
             recipe = {"builder": "scripts/build-harness-faults.py", "kind": fault.harness_kind}
         elif fault.controller_kind is not None:
             release = Release(harness, clean, out / "controller-candidates" / f"{fault.controller_kind}.json")
@@ -422,7 +411,7 @@ def checksums(manifest: Mapping[str, Any]) -> dict[str, dict[str, str | None]]:
 # ---------------------------------------------------------------- the gate
 
 
-def _evaluate(
+def evaluate(
     runners: tuple[TankEpisodeRunner, TankEpisodeRunner],
     grader: TaskGrader,
     releases: tuple[Release, Release],
@@ -499,7 +488,7 @@ def gate_library(
         seeds = range(first + index * seeds_per_fault, first + (index + 1) * seeds_per_fault)
         require(seeds.stop <= pool.stop, "the val seed pool is used up")
         switched = runner.with_controller_fault(release.controller_fault) if release.controller_fault else runner
-        evaluation = _evaluate((runner, switched), grader, (clean, release), seeds)
+        evaluation = evaluate((runner, switched), grader, (clean, release), seeds)
         decision = selector.decide(candidate, evaluation)
         rows.append(
             {
@@ -648,6 +637,7 @@ __all__ = [
     "build",
     "build_library",
     "checksums",
+    "evaluate",
     "gate_library",
     "main",
     "relabel",
