@@ -32,7 +32,7 @@ from honing.campaign.baselines import (
     tally,
 )
 from honing.campaign.cost import CampaignBudget
-from honing.campaign.warmup import WARMUP_FORMAT, WarmupPull
+from honing.campaign.warmup import WARMUP_FORMAT, WARMUP_VERSION, WarmupPull
 from honing.core import SCHEDULER_STATE_VERSION_KEY, CampaignRuleError, CampaignState, ContractError, MoveCost
 from honing.e2e import schedulers
 from honing.release import read_record
@@ -82,7 +82,7 @@ def _published(arm: str, step: int) -> tuple[str, float, float]:
 
 def _document(pulls: list[dict[str, Any]], starts: list[str] | None = None, **extra: Any) -> dict[str, Any]:
     starts = starts if starts is not None else sorted({str(pull["start"]) for pull in pulls})
-    return {"format": WARMUP_FORMAT, "starts": starts, "pulls": pulls, **extra}
+    return {"format": WARMUP_FORMAT, "version": WARMUP_VERSION, "starts": starts, "pulls": pulls, **extra}
 
 
 def _pull_entry(arm: str, outcome: str = "published", gain: float = 0.0, usd: float | None = 1.0) -> dict[str, Any]:
@@ -395,7 +395,13 @@ def _malformed(document: dict[str, Any]) -> list[tuple[object, str]]:
         ([], "must be a JSON object"),
         ({**document, "extra": 1}, "has keys"),
         ({key: value for key, value in document.items() if key != "starts"}, "has keys"),
-        ({**document, "format": "honing.warmup/0"}, "is format"),
+        ({**document, "format": "honing-warmups"}, "is format"),
+        ({key: value for key, value in document.items() if key != "version"}, "has keys"),
+        ({**document, "version": 2}, "version 2; this Honing reads 1"),
+        ({**document, "version": True}, "version True; this Honing reads 1"),
+        ({**document, "version": 1.0}, "version 1.0; this Honing reads 1"),
+        ({**document, "version": "1"}, "version '1'; this Honing reads 1"),
+        ({**document, "version": None}, "version None; this Honing reads 1"),
         ({**document, "starts": []}, "starts must be"),
         ({**document, "starts": ["dev-1", "dev-1"]}, "starts must be"),
         ({**document, "pulls": {}}, "pulls must be a list"),

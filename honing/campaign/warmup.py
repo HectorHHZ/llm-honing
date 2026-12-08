@@ -9,10 +9,11 @@ never exported with the scheduler's state and never folded into, so a scored
 outcome cannot reach it. The state carries the file's checksum instead, on
 every commit record line, so a run says which warm-up it read.
 
-The file is one JSON object, format ``honing.warmup/1``::
+The file is one JSON object, format ``honing-warmup`` version 1::
 
     {
-      "format": "honing.warmup/1",
+      "format": "honing-warmup",
+      "version": 1,
       "starts": ["dev-tank-01", "dev-tank-02"],
       "pulls": [
         {"start": "dev-tank-01", "arm": "gepa", "outcome": "published", "gain": 0.125, "cost": {...}},
@@ -54,8 +55,9 @@ from pathlib import Path
 from honing.campaign.baselines import ArmTally, Pull, tally
 from honing.core import ContractError, MoveCost
 
-WARMUP_FORMAT = "honing.warmup/1"
-_REQUIRED_KEYS = {"format", "starts", "pulls"}
+WARMUP_FORMAT = "honing-warmup"
+WARMUP_VERSION = 1
+_REQUIRED_KEYS = {"format", "version", "starts", "pulls"}
 _OPTIONAL_KEYS = {"game", "source"}
 _PULL_KEYS = {"start", "arm", "outcome", "gain", "cost"}
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -98,7 +100,8 @@ def load_warmup(path: Path, *, sha256: str, arms: Sequence[str], scored_start: s
     """Read a warm-up file for a chooser over ``arms`` on ``scored_start``, refusing anything not as pinned.
 
     Refused: a file whose bytes do not hash to ``sha256``; one that is not
-    ``honing.warmup/1``, or has an unknown key; a pull naming an arm not in
+    ``honing-warmup`` version 1 (the integer: ``true`` and ``1.0`` are not), or
+    has an unknown key; a pull naming an arm not in
     ``arms`` or a start not in ``starts``; an arm with no pull that ran; and a
     ``scored_start`` that is one of the development starts.
     """
@@ -122,8 +125,7 @@ def load_warmup(path: Path, *, sha256: str, arms: Sequence[str], scored_start: s
             f"the warm-up {path} has keys {sorted(keys)}; it needs {sorted(_REQUIRED_KEYS)}"
             f" and may add {sorted(_OPTIONAL_KEYS)}"
         )
-    if document["format"] != WARMUP_FORMAT:
-        raise ContractError(f"the warm-up {path} is format {document['format']!r}, not {WARMUP_FORMAT}")
+    _check_format(document, path)
     starts = document["starts"]
     if (
         not isinstance(starts, list)
@@ -143,6 +145,17 @@ def load_warmup(path: Path, *, sha256: str, arms: Sequence[str], scored_start: s
     if unseen:
         raise ContractError(f"the warm-up {path} has no pull that ran for arms {unseen}")
     return history
+
+
+def _check_format(document: Mapping[str, object], path: Path) -> None:
+    if document["format"] != WARMUP_FORMAT:
+        raise ContractError(f"the warm-up {path} is format {document['format']!r}, not {WARMUP_FORMAT}")
+    version = document["version"]
+    # JSON's true and 1.0 compare equal to 1 in Python; a version is the integer itself.
+    if type(version) is not int or version != WARMUP_VERSION:
+        raise ContractError(
+            f"the warm-up {path} is {WARMUP_FORMAT} version {version!r}; this Honing reads {WARMUP_VERSION}"
+        )
 
 
 def _pull(entry: object, number: int, starts: set[str], arms: Sequence[str]) -> WarmupPull:

@@ -606,7 +606,7 @@ and never revises that estimate. Config factories are in `honing/e2e/schedulers.
 
 **A frozen warm-up history seeds the baselines** (`honing/campaign/warmup.py`, #180). Exp 1
 resets the release and the chooser for every scored start and hands every chooser the same
-history from development starts: a `honing.warmup/1` file of pulls, each with the start it was
+history from development starts: a `honing-warmup` version 1 file of pulls, each with the start it was
 measured on, pinned in the config by the sha256 of its bytes along with the scored start's id,
 which may not be one of the file's starts. A scheduler keeps the warm-up apart from its own
 pulls. UCB scores both together, always-cheapest estimates costs from the warm-up alone, and

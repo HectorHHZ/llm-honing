@@ -1,4 +1,4 @@
-"""Build a warm-up history file (honing.warmup/1, #180) from commit records of development starts.
+"""Build a warm-up history file (honing-warmup version 1, #180) from commit records of development starts.
 
 Usage:
     python scripts/e2e/make_warmup.py --out FILE --record START RECORD [ARM] [--record ...] [--game G] [--note TEXT]
@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from honing.campaign.baselines import pull_from_line
-from honing.campaign.warmup import WARMUP_FORMAT
+from honing.campaign.warmup import WARMUP_FORMAT, WARMUP_VERSION
 from honing.core import ContractError
 from honing.release import read_record
 
@@ -88,7 +88,12 @@ def main(argv: list[str]) -> int:
         if start not in starts:
             starts.append(start)
         pulls.extend(pulls_from_record(start, record, entry[2] if len(entry) == 3 else None))
-    document: dict[str, object] = {"format": WARMUP_FORMAT, "starts": starts, "pulls": pulls}
+    document: dict[str, object] = {
+        "format": WARMUP_FORMAT,
+        "version": WARMUP_VERSION,
+        "starts": starts,
+        "pulls": pulls,
+    }
     if args.game is not None:
         document["game"] = args.game
     if args.note is not None:

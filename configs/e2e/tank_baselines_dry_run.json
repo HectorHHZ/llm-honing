@@ -11,7 +11,7 @@
   "budget": {"unit": "usd", "limit": 0.2, "gpu_hour_usd": 2.5},
   "warmup": {
     "path": "configs/e2e/warmup/tank_baselines_dry_run.json",
-    "sha256": "b4e0874ba238c400be534067960e3103fff30f874c6d130ca016e0d206b94721",
+    "sha256": "0f50361b61b82d9efae80ae9c157cf85ad5c9d25104b1d742a37348f45fe6abc",
     "scored_start": "tank-ci-scored"
   },
   "schedule": [],

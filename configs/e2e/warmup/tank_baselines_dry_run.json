@@ -1,5 +1,5 @@
 {
-  "format": "honing.warmup/1",
+  "format": "honing-warmup",
   "game": "tank",
   "pulls": [
     {
@@ -261,5 +261,6 @@
   "starts": [
     "dev-tank-ci-0",
     "dev-tank-ci-1"
-  ]
+  ],
+  "version": 1
 }
