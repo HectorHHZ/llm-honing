@@ -34,6 +34,13 @@ metrics. The 40 cases reuse previously inspected
 episodes, so v0 is a development/reproducibility result, not an independent
 confirmatory test.
 
+Item 7's API run goes through `scripts/system2/diagnose.py` (#172). It sends the
+same episode turn as the CLI run but gives the schema differently: the CLI run
+passed it to Codex with `--output-schema`, and the API path sends it as a system
+message and retries a malformed reply once, telling the model why it was
+refused. So the invalid rates of the two runs do not compare 1:1; report them
+side by side with this difference.
+
 The later v1 study has larger family, score-drop, four-mode, two-model and
 human-baseline targets. Those are not v0 gates. No human review of a decisive
 failure window is required for v0. The harness fault used in the existing
