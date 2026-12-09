@@ -475,6 +475,20 @@ checksums of the prompt, schema and inputs, and the tokens and dollars spent, in
 `integrations/_shared/exp0/score.py` scores. The diagnoser imports only the standard library
 and `honing.core`; `scripts/system2/diagnose.py` runs it on JSONL inputs.
 
+`AgentDiagnosisRun` diagnoses each episode in one coding-agent session instead of one call,
+in the `agent` mode, with the same run loop, caps, reruns and records. A session works in a
+fresh directory holding only the episode's text, and answers through an MCP tool server
+(`scripts/system2/diagnosis_tools.py`): `submit_answer` checks an answer against the schema,
+and for a tank run `probe` asks the decision model again on the episode's logged decisions
+through `scripts/system2/probe.py`, unchanged, with its text changed or with reference
+weights. The server renames the run to the episode's id, replaces checksums and paths with
+placeholders, and withholds any answer holding a forbidden term. `ClaudeCodeDiagnoser`
+(`honing/harness/proposers/claude_code.py`) runs the session as `ClaudeCodeProposer` runs a
+proposer, with settings that deny the repository, the run's output, the inputs and the runs,
+and that keep Bash in Claude Code's sandbox, off the network. Claude Code starts the tool
+server outside that sandbox. A session's tokens and dollars come from its log and are capped
+per session (`--max-budget-usd`, a timeout) and per run.
+
 Six properties let a future method — GEPA, SkillClaw, Meta-Harness, a failure-driven
 self-proposer — plug in without infrastructure changes:
 
