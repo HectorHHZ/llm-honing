@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -31,6 +33,7 @@ from honing.core import (
     Task,
     TraceEvent,
 )
+from honing.harness.diagnosis import AgentSession
 from honing.release import WinLossSelector
 from tests.fakes.model import FakeWorld
 
@@ -175,6 +178,69 @@ class DiagnosisChatModel:
 def diagnosis_chat(context: object, expect_probes: bool, cause: str = "uncertain") -> DiagnosisChatModel:
     """The diagnoser's scripted model for ``scripts/system2/diagnose.py --chat-factory``."""
     return DiagnosisChatModel(expect_probes, cause)
+
+
+class ScriptedDiagnosisAgent:
+    """Speaks MCP to the episode's tool server as a Claude Code session would, runs scripted probes, and answers.
+
+    It starts the server from ``tools``, lists its tools, calls ``probe`` once
+    per entry of ``probes`` and refuses an answer that holds a 64-hex digest or
+    names no rows file it can read in the working directory, then submits an
+    answer with ``cause``. ``probes`` needs the server to offer ``probe``.
+    Each session reports ``tokens_per_session`` input tokens and no cost.
+    """
+
+    def __init__(self, probes: Sequence[Mapping[str, object]] = (), cause: str = "uncertain") -> None:
+        self._probes = list(probes)
+        self._cause = cause
+        self.sessions: list[dict[str, object]] = []
+
+    tokens_per_session = 100
+
+    def diagnose(
+        self, prompt: str, workdir: Path, *, instructions: str, tools: Sequence[str], log_dir: Path
+    ) -> AgentSession:
+        server = subprocess.Popen(list(tools), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert server.stdin is not None and server.stdout is not None
+        calls = iter(range(1, 1_000))
+
+        def request(method: str, params: Mapping[str, object]) -> dict:
+            message = {"jsonrpc": "2.0", "id": next(calls), "method": method, "params": dict(params)}
+            server.stdin.write(json.dumps(message) + "\n")  # type: ignore[union-attr]
+            server.stdin.flush()  # type: ignore[union-attr]
+            return json.loads(server.stdout.readline())["result"]  # type: ignore[union-attr]
+
+        try:
+            request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+            listed = [tool["name"] for tool in request("tools/list", {})["tools"]]
+            answers = []
+            for arguments in self._probes:
+                if "probe" not in listed:
+                    raise ContractError(f"the tool server offers no probe tool, only {listed}")
+                result = request("tools/call", {"name": "probe", "arguments": dict(arguments)})
+                text = result["content"][0]["text"]
+                if result["isError"] or re.search(r"\b[0-9a-f]{64}\b", text):
+                    raise ContractError(f"the probe failed or showed a digest: {text[:300]}")
+                rows = workdir / json.loads(text)["rows_file"]
+                if not rows.read_text(encoding="utf-8").strip():
+                    raise ContractError(f"the probe wrote no rows to {rows}")
+                answers.append(json.loads(text))
+            answer = {"cause": self._cause, "confidence": 0.5, "explanation": f"scripted after {len(answers)} probes"}
+            submitted = request("tools/call", {"name": "submit_answer", "arguments": answer})
+            if submitted["isError"]:
+                raise ContractError(f"the answer was refused: {submitted['content'][0]['text']}")
+        finally:
+            server.stdin.close()
+            server.wait(timeout=30)
+        self.sessions.append({"prompt": prompt, "tools": listed, "probes": answers})
+        return AgentSession(input_tokens=self.tokens_per_session, output_tokens=10, final_text="done")
+
+
+def diagnosis_agent(
+    context: object, probes: Sequence[Mapping[str, object]] = (), cause: str = "uncertain"
+) -> ScriptedDiagnosisAgent:
+    """The diagnoser's scripted agent for ``scripts/system2/diagnose.py --agent-factory``."""
+    return ScriptedDiagnosisAgent(probes, cause)
 
 
 class FakeTraceSource:
