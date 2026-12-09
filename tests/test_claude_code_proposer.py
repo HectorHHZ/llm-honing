@@ -15,20 +15,28 @@ import pytest
 from honing.core import ContractError, ProposerAgent
 from honing.e2e.components import PipelineContext
 from honing.e2e.meta_harness import claude_code, method
-from honing.harness.proposers import DEFAULT_TOOLS, TIMEOUT_EXIT_CODE, ClaudeCodeProposer
+from honing.harness.diagnosis import AgentSession
+from honing.harness.proposers import DEFAULT_TOOLS, TIMEOUT_EXIT_CODE, ClaudeCodeDiagnoser, ClaudeCodeProposer
+from honing.harness.proposers.claude_code import DIAGNOSIS_MCP_TOOLS, DIAGNOSIS_TOOLS, session_usage
 
 FAKE_CLAUDE = """#!/bin/sh
 pwd -P > "$FAKE_CLAUDE_RECORD.cwd"
 for arg in "$@"; do printf '%s\\0' "$arg"; done > "$FAKE_CLAUDE_RECORD.argv"
 env > "$FAKE_CLAUDE_RECORD.env"
-echo '{"type": "result"}'
+if [ -n "$FAKE_CLAUDE_RESULT" ]; then cat "$FAKE_CLAUDE_RESULT"; else echo '{"type": "result"}'; fi
 echo 'a warning' >&2
 if [ -n "$FAKE_CLAUDE_CHILD" ]; then sleep 30 & echo $! > "$FAKE_CLAUDE_RECORD.child"; fi
 if [ -n "$FAKE_CLAUDE_SLEEP" ]; then sleep "$FAKE_CLAUDE_SLEEP"; fi
 exit "${FAKE_CLAUDE_EXIT:-0}"
 """
 # The fake's own controls; the proposer passes nothing else through unless told to.
-FAKE_VARIABLES = ("FAKE_CLAUDE_RECORD", "FAKE_CLAUDE_SLEEP", "FAKE_CLAUDE_EXIT", "FAKE_CLAUDE_CHILD")
+FAKE_VARIABLES = (
+    "FAKE_CLAUDE_RECORD",
+    "FAKE_CLAUDE_SLEEP",
+    "FAKE_CLAUDE_EXIT",
+    "FAKE_CLAUDE_CHILD",
+    "FAKE_CLAUDE_RESULT",
+)
 
 
 def _proposer(tmp_path: Path, **options: Any) -> ClaudeCodeProposer:
@@ -196,3 +204,113 @@ def test_the_pipeline_factories_write_the_settings_and_place_the_archive(tmp_pat
         trace_after_seconds=1.0,
     )
     assert (sized.trace_max_tokens, sized.trace_before_seconds, sized.trace_after_seconds) == (3000, 5.0, 1.0)
+
+
+# ------------------------------------------------------------------------------------- the diagnosing agent
+
+RESULT_EVENTS = [
+    {"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "looking"}], "usage": {}}},
+    {
+        "type": "result",
+        "subtype": "success",
+        "num_turns": 4,
+        "total_cost_usd": 0.0421,
+        "result": "Submitted.",
+        "usage": {
+            "input_tokens": 26,
+            "cache_creation_input_tokens": 1000,
+            "cache_read_input_tokens": 3000,
+            "output_tokens": 474,
+        },
+    },
+]
+
+
+def _stream(path: Path, events: list[dict[str, Any]]) -> Path:
+    path.write_text("".join(json.dumps(event) + "\n" for event in events))
+    return path
+
+
+def _diagnoser(tmp_path: Path, **options: Any) -> ClaudeCodeDiagnoser:
+    deny = [tmp_path / "repo", tmp_path / "inputs.jsonl"]
+    return ClaudeCodeDiagnoser("claude-sonnet-5", deny=deny, inherit_environment=FAKE_VARIABLES, **options)
+
+
+@pytest.mark.integration
+def test_the_diagnoser_runs_one_sandboxed_session_with_the_tool_server_and_reads_its_usage(
+    tmp_path: Path, record: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_RESULT", str(_stream(tmp_path / "result.jsonl", RESULT_EVENTS)))
+    workdir, logs = tmp_path / "work", tmp_path / "out/sessions/ab001"
+    workdir.mkdir()
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "inputs.jsonl").write_text("{}\n")
+    tools = ["/usr/bin/python3", "tools.py", "--episode-id", "ab001"]
+
+    session = _diagnoser(tmp_path, max_budget_usd=2.0).diagnose(
+        "Diagnose.", workdir, instructions="Use the tools.", tools=tools, log_dir=logs
+    )
+
+    assert session == AgentSession(input_tokens=4026, output_tokens=474, cost_usd=0.0421, final_text="Submitted.")
+    argv = _argv(record)
+    assert argv[argv.index("--model") + 1] == "claude-sonnet-5"
+    assert argv[argv.index("--tools") + 1] == ",".join(DIAGNOSIS_TOOLS)
+    allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--disable-slash-commands")]
+    assert allowed == [*DIAGNOSIS_TOOLS, *DIAGNOSIS_MCP_TOOLS]
+    assert argv[argv.index("--mcp-config") + 1] == str(logs / "mcp.json")
+    assert argv[argv.index("--max-budget-usd") + 1] == "2.0"
+    assert "## Skill: diagnosis\nUse the tools." in argv[argv.index("--append-system-prompt") + 1]
+    assert json.loads((logs / "mcp.json").read_text()) == {
+        "mcpServers": {"diagnosis": {"command": "/usr/bin/python3", "args": ["tools.py", "--episode-id", "ab001"]}}
+    }
+    settings = json.loads((logs / "settings.json").read_text())
+    assert settings["sandbox"] == {
+        "enabled": True,
+        "autoAllowBashIfSandboxed": True,
+        "allowUnsandboxedCommands": False,
+    }
+    deny = settings["permissions"]["deny"]
+    for rule in ("~/**", f"/{tmp_path / 'repo'}/**", f"/{tmp_path / 'inputs.jsonl'}", f"/{logs.resolve()}/**"):
+        assert f"Read({rule})" in deny and f"Edit({rule})" in deny
+    assert record.with_suffix(".cwd").read_text().strip() == str(workdir.resolve())
+
+
+@pytest.mark.integration
+def test_a_session_without_a_result_raises_unless_it_timed_out(
+    tmp_path: Path, record: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    monkeypatch.setenv("FAKE_CLAUDE_RESULT", str(_stream(tmp_path / "partial.jsonl", RESULT_EVENTS[:1])))
+    monkeypatch.setenv("FAKE_CLAUDE_EXIT", "1")
+    run = {"instructions": "x", "tools": ["tools"], "log_dir": tmp_path / "logs"}
+
+    with pytest.raises(ContractError, match="without a result"):
+        _diagnoser(tmp_path).diagnose("Diagnose.", workdir, **run)  # type: ignore[arg-type]
+
+    monkeypatch.setenv("FAKE_CLAUDE_EXIT", str(TIMEOUT_EXIT_CODE))
+    session = _diagnoser(tmp_path).diagnose("Diagnose.", workdir, **run)  # type: ignore[arg-type]
+    assert (session.cost_usd, session.final_text) == (None, "looking")
+
+
+@pytest.mark.unit
+def test_a_working_directory_under_a_denied_path_is_refused(tmp_path: Path) -> None:
+    workdir = tmp_path / "repo/work"
+    workdir.mkdir(parents=True)
+    with pytest.raises(ContractError, match="under a denied path"):
+        _diagnoser(tmp_path).diagnose("x", workdir, instructions="x", tools=["t"], log_dir=tmp_path / "logs")
+
+
+@pytest.mark.unit
+def test_session_usage_counts_cache_tokens_and_falls_back_to_the_messages(tmp_path: Path) -> None:
+    finished = _stream(tmp_path / "done.jsonl", RESULT_EVENTS)
+    usage = {"input_tokens": 5, "cache_read_input_tokens": 100, "output_tokens": 7}
+    message = {"id": "m2", "content": [{"type": "text", "text": "halfway"}], "usage": usage}
+    killed = _stream(
+        tmp_path / "killed.jsonl",
+        [RESULT_EVENTS[0], {"type": "assistant", "message": message}, {"type": "assistant", "message": message}],
+    )
+
+    assert session_usage(finished) == AgentSession(4026, 474, 0.0421, "Submitted.")
+    assert session_usage(killed) is None
+    assert session_usage(killed, finished=False) == AgentSession(105, 7, None, "halfway")

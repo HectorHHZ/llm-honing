@@ -49,11 +49,13 @@ import hashlib
 import json
 import math
 import re
+import shutil
+import tempfile
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Literal, Protocol, get_args, runtime_checkable
 
 from honing.core import ChatMessage, ChatModel, ContractError, HoningError, require, require_choice
 
@@ -108,9 +110,21 @@ class Diagnosis:
         require(self.harness_id is None or bool(self.harness_id), "a diagnosis's harness id must not be empty")
 
 
-Mode = Literal["read", "probe", "read+fewshot", "probe+fewshot"]
+Mode = Literal["read", "probe", "read+fewshot", "probe+fewshot", "agent"]
 MODES: tuple[str, ...] = get_args(Mode)
 INVALID = "invalid"
+AGENT_MODE = "agent"
+# The episode's text in an agent session's working directory.
+TRACE_FILE = "trace.txt"
+AGENT_INSTRUCTIONS = (
+    f"The episode to diagnose is in {TRACE_FILE} in your working directory. Read it, search it and analyze it with "
+    "the shell as you need; the working directory is yours to write in. When the probe tool is offered, use it to "
+    "ask the decision model again on this episode's logged decisions, unchanged, with its text changed or with other "
+    "weights, and read the rows it writes to test what you suspect. Answer through the submit_answer tool, not in "
+    "your reply. A refused answer comes back with the reason, so fix it and submit again. Only the last accepted "
+    "answer counts, and a session that ends without one counts as invalid."
+)
+_SAFE_ID = re.compile(r"[A-Za-z0-9._-]+")
 DIAGNOSES_FILE = "diagnoses.jsonl"
 SUMMARY_FILE = "summary.json"
 # The fields an answer may have. A schema naming any other is refused.
@@ -527,6 +541,7 @@ class DiagnosisRun:
 
     def __post_init__(self) -> None:
         require_choice(self.mode, MODES, "DiagnosisRun.mode")
+        require(self.mode != AGENT_MODE, "the agent mode is run by AgentDiagnosisRun")
         require(bool(self.prompt.strip()), "the prompt is empty")
         require(math.isfinite(self.temperature) and self.temperature >= 0.0, "temperature must be >= 0")
         require(self.max_tokens > 0, f"max_tokens must be > 0, got {self.max_tokens}")
@@ -577,157 +592,23 @@ class DiagnosisRun:
 
     def run(self, episodes: Sequence[Episode], out_dir: Path) -> dict[str, object]:
         """Diagnose every episode not yet in ``out_dir``, then write and return the summary."""
-        self._check(episodes)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        done = self._load(out_dir / DIAGNOSES_FILE, {episode.episode_id: episode for episode in episodes})
-        unrecorded = self._unrecorded(out_dir / SUMMARY_FILE)
-        totals, causes = _Spend(), Counter(record.cause for record in done.values())
-        totals.merge(unrecorded)
-        for record in done.values():
-            totals.add(record.input_tokens, record.output_tokens, record.cost_usd, record.attempts)
-        status, error = "complete", None
-        with (out_dir / DIAGNOSES_FILE).open("a", encoding="utf-8") as rows:
-            for episode in episodes:
-                if episode.episode_id in done:
-                    continue
-                status = self._stop_reason(totals)
-                if status != "complete":
-                    break
-                spend = _Spend()
-                try:
-                    record = self._diagnose(episode, spend)
-                except HoningError as failure:
-                    # A failed call leaves the episode undiagnosed, so a rerun tries it again. The replies before
-                    # it were paid for, so they count toward the caps, in this run and every rerun.
-                    unrecorded.merge(spend)
-                    totals.merge(spend)
-                    status, error = "chat_error", str(failure)
-                    break
-                rows.write(canonical(record.to_json()) + "\n")
-                rows.flush()
-                totals.merge(spend)
-                causes[record.cause] += 1
-        summary: dict[str, object] = {
-            "status": status,
-            "mode": self.mode,
-            "episodes": len(episodes),
-            "diagnosed": sum(causes.values()),
-            "causes": {cause: causes[cause] for cause in (*get_args(Cause), INVALID)},
-            "input_tokens": totals.input_tokens,
-            "output_tokens": totals.output_tokens,
-            "cost_usd": totals.cost_usd,
-            "attempts": totals.attempts,
-            "unrecorded": unrecorded.to_json(),
-            "max_total_tokens": self.max_total_tokens,
-            "max_usd": self.max_usd,
-            "model": self.model,
-            "prompt_sha256": sha256(self.prompt),
-            "schema_sha256": sha256(self.schema.text),
-            "examples_sha256": self.examples_sha256,
-        }
-        if error is not None:
-            summary["error"] = error
-        (out_dir / SUMMARY_FILE).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-        return summary
-
-    def _check(self, episodes: Sequence[Episode]) -> None:
-        """Refuse, before any call, episodes this run cannot diagnose or whose requests would leak a term."""
-        ids = [episode.episode_id for episode in episodes]
-        repeated = sorted(name for name, count in Counter(ids).items() if count > 1)
-        require(not repeated, f"episode ids must be unique, repeated: {repeated}")
-        if is_probe_mode(self.mode):
-            missing = [episode.episode_id for episode in episodes if episode.probes is None]
-            require(not missing, f"the {self.mode} mode needs probe results for every episode, missing: {missing}")
-        texts = {sha256(episode.text) for episode in episodes}
-        leaked = [
-            example.episode_id
-            for example in self.examples
-            if example.episode_id in ids or sha256(example.text) in texts
-        ]
-        require(not leaked, f"examples taken from episodes under diagnosis: {leaked}")
-        hits = []
-        for episode in episodes:
-            request = "\n".join(message.content for message in self.messages(episode)).lower()
-            terms = [term for term in self.forbidden_terms if term.lower() in request]
-            if terms:
-                hits.append(f"{episode.episode_id} ({', '.join(terms)})")
-        require(not hits, f"requests contain forbidden terms, so no call was made: {'; '.join(hits)}")
-
-    def _load(self, path: Path, episodes: Mapping[str, Episode]) -> dict[str, DiagnosisRecord]:
-        """The records already in ``path``; refuses any this run would not have made the same way."""
-        if not path.exists():
-            return {}
-        done: dict[str, DiagnosisRecord] = {}
-        settings = self._settings()
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            try:
-                record = DiagnosisRecord.from_json(json.loads(line))
-            except (json.JSONDecodeError, ContractError) as error:
-                raise ContractError(f"{path}:{number} is not a diagnosis record: {error}") from None
-            where = f"{path}:{number} ({record.episode_id})"
-            require(record.episode_id not in done, f"{where} repeats an episode")
-            require(record.episode_id in episodes, f"{where} is not one of this run's episodes")
-            episode = episodes[record.episode_id]
-            require(
-                (record.mode, dict(record.model), record.prompt_sha256, record.schema_sha256, record.examples_sha256)
-                == settings,
-                f"{where} was made with another mode, model, prompt, schema or examples",
-            )
-            require(
-                (record.input_sha256, record.probes_sha256) == (sha256(episode.text), self._probes_sha256(episode)),
-                f"{where} was made from another text or probe results",
-            )
-            done[record.episode_id] = record
-        return done
-
-    def _settings(self) -> tuple[object, ...]:
-        """What a record or a summary must share with this run: mode, model, and prompt, schema and examples."""
-        # The model is compared as JSON, since a setting given as a tuple reads back as a list.
-        model = json.loads(json.dumps(self.model))
-        return (self.mode, model, sha256(self.prompt), sha256(self.schema.text), self.examples_sha256)
-
-    def _unrecorded(self, path: Path) -> _Spend:
-        """The spend on replies with no record, from the summary a run here wrote last."""
-        if not path.exists():
-            return _Spend()
-        names = ("mode", "model", "prompt_sha256", "schema_sha256", "examples_sha256")
-        try:
-            summary = json.loads(path.read_text(encoding="utf-8"))
-            settings = tuple(summary[name] for name in names)
-        except (json.JSONDecodeError, KeyError, TypeError) as error:
-            raise ContractError(f"{path} is not a diagnosis summary: {error}") from None
-        require(
-            settings == self._settings(),
-            f"{path} was written by a run with another mode, model, prompt, schema or examples",
+        plan = _Plan(
+            mode=self.mode,
+            model=self.model,
+            prompt_sha256=sha256(self.prompt),
+            schema_sha256=sha256(self.schema.text),
+            examples=self.examples,
+            examples_sha256=self.examples_sha256,
+            forbidden_terms=self.forbidden_terms,
+            max_total_tokens=self.max_total_tokens,
+            max_usd=self.max_usd,
+            given=lambda episode: [message.content for message in self.messages(episode)],
+            diagnose=self._diagnose,
         )
-        spent = summary.get("unrecorded", {})
-        try:
-            unrecorded = _Spend(**spent)
-        except TypeError as error:
-            raise ContractError(f"{path}'s unrecorded spend does not have the expected fields: {error}") from None
-        require(
-            all(isinstance(count, int) and count >= 0 for count in (unrecorded.input_tokens, unrecorded.output_tokens))
-            and isinstance(unrecorded.attempts, int)
-            and unrecorded.attempts >= 0,
-            f"{path}'s unrecorded token and attempt counts must be integers >= 0",
-        )
-        return unrecorded
+        return _run(plan, episodes, out_dir)
 
-    def _stop_reason(self, totals: _Spend) -> str:
-        if self.max_total_tokens is not None and totals.input_tokens + totals.output_tokens >= self.max_total_tokens:
-            return "token_cap"
-        if self.max_usd is not None:
-            if totals.cost_usd is None:
-                return "unpriced"
-            if totals.cost_usd >= self.max_usd:
-                return "dollar_cap"
-        return "complete"
-
-    def _probes_sha256(self, episode: Episode) -> str | None:
-        return sha256(episode.probes) if is_probe_mode(self.mode) and episode.probes is not None else None
-
-    def _diagnose(self, episode: Episode, spend: _Spend) -> DiagnosisRecord:
-        """The record of ``episode``. Each reply is added to ``spend`` as it arrives, so a failed call loses none."""
+    def _diagnose(self, episode: Episode, spend: _Spend, out_dir: Path) -> tuple[Diagnosis | None, str | None]:
+        """The diagnosis of ``episode``, or the reply that held none; each reply is charged to ``spend``."""
         messages = self.messages(episode)
         for attempt in (1, 2):
             reply = self.chat.complete(messages, max_tokens=self.max_tokens, temperature=self.temperature)
@@ -740,30 +621,334 @@ class DiagnosisRun:
                 ChatMessage("assistant", reply.text),
                 ChatMessage("user", f"That reply was refused: {problem}. Reply again with only the JSON object."),
             ]
-        return DiagnosisRecord(
-            episode_id=episode.episode_id,
-            mode=self.mode,
-            model=self.model,
-            prompt_sha256=sha256(self.prompt),
+        return diagnosis, None if diagnosis is not None else reply.text
+
+
+@dataclass(frozen=True)
+class AgentSession:
+    """What one agent session cost, and the last text it wrote, which is kept when it submits no valid answer.
+
+    ``cost_usd`` is ``None`` when the session's price is unknown.
+    """
+
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float | None = None
+    final_text: str = ""
+
+    def __post_init__(self) -> None:
+        require(self.input_tokens >= 0 and self.output_tokens >= 0, "token counts must be >= 0")
+
+
+@runtime_checkable
+class DiagnosisAgent(Protocol):
+    """A coding agent that diagnoses one episode in one session.
+
+    The session runs in ``workdir`` with ``prompt`` as its task and
+    ``instructions`` as its standing instructions. ``tools`` is the command of
+    an MCP server on stdin and stdout, which the session gets as the
+    ``diagnosis`` server; the agent answers through its ``submit_answer``
+    tool. Logs go to ``log_dir``. Raises :class:`~honing.core.HoningError` when
+    the session could not run, so the episode is tried again on a rerun.
+    """
+
+    def diagnose(
+        self, prompt: str, workdir: Path, *, instructions: str, tools: Sequence[str], log_dir: Path
+    ) -> AgentSession: ...
+
+
+@dataclass(frozen=True)
+class AgentDiagnosisRun:
+    """Diagnoses each episode in one agent session, in the ``agent`` mode, with the run loop of :class:`DiagnosisRun`.
+
+    A session's working directory is a fresh temporary directory holding only
+    :data:`TRACE_FILE`, the episode's text. ``tools(episode, workdir, answer)``
+    is the command of the session's MCP server, which writes the last accepted
+    answer to ``answer``: ``scripts/system2/diagnosis_tools.py`` for a tank run.
+    The agent gets ``prompt`` as its task and :data:`AGENT_INSTRUCTIONS` as its
+    instructions, and a record's prompt checksum covers both. After the session,
+    the working directory is copied to ``sessions/<episode>/workdir`` under the
+    run's directory, beside the agent's logs and ``answer.json``. A session that
+    leaves no valid answer saves the episode as invalid, with its answer or its
+    last text as the raw reply.
+
+    The forbidden terms are searched for in what the agent is given before its
+    session, the prompt, the instructions and the episode's text. What the agent
+    finds during its session is the tools' to check. ``agent_settings`` is what
+    a record keeps of the agent and must hold no key. A dollar cap needs an agent
+    whose ``prices_replies()`` is true.
+    """
+
+    agent: DiagnosisAgent
+    agent_settings: Mapping[str, object]
+    prompt: str
+    schema: AnswerSchema
+    tools: Callable[[Episode, Path, Path], Sequence[str]]
+    forbidden_terms: tuple[str, ...] = ()
+    max_total_tokens: int | None = None
+    max_usd: float | None = None
+
+    def __post_init__(self) -> None:
+        require(bool(self.prompt.strip()), "the prompt is empty")
+        require(all(term.strip() for term in self.forbidden_terms), "a forbidden term must not be blank")
+        require(self.max_total_tokens is None or self.max_total_tokens > 0, "max_total_tokens must be > 0")
+        require(self.max_usd is None or self.max_usd > 0.0, "max_usd must be > 0")
+        if self.max_usd is not None:
+            prices = getattr(self.agent, "prices_replies", None)
+            require(callable(prices) and prices(), "a dollar cap needs an agent whose sessions carry a price")
+
+    def run(self, episodes: Sequence[Episode], out_dir: Path) -> dict[str, object]:
+        """Diagnose every episode not yet in ``out_dir``, then write and return the summary."""
+        unsafe = [episode.episode_id for episode in episodes if not _SAFE_ID.fullmatch(episode.episode_id)]
+        require(not unsafe, f"an agent run names a directory after each episode, so ids must be safe: {unsafe}")
+        plan = _Plan(
+            mode=AGENT_MODE,
+            model=dict(self.agent_settings),
+            prompt_sha256=sha256(self.prompt + "\n\n" + AGENT_INSTRUCTIONS),
             schema_sha256=sha256(self.schema.text),
-            input_sha256=sha256(episode.text),
-            probes_sha256=self._probes_sha256(episode),
-            examples_sha256=self.examples_sha256,
-            input_tokens=spend.input_tokens,
-            output_tokens=spend.output_tokens,
-            cost_usd=spend.cost_usd,
-            attempts=spend.attempts,
-            diagnosis=diagnosis,
-            raw_reply=None if diagnosis is not None else reply.text,
+            examples=(),
+            examples_sha256=None,
+            forbidden_terms=self.forbidden_terms,
+            max_total_tokens=self.max_total_tokens,
+            max_usd=self.max_usd,
+            given=lambda episode: [self.prompt, AGENT_INSTRUCTIONS, episode.text],
+            diagnose=self._diagnose,
         )
+        return _run(plan, episodes, out_dir)
+
+    def _diagnose(self, episode: Episode, spend: _Spend, out_dir: Path) -> tuple[Diagnosis | None, str | None]:
+        session_dir = out_dir / "sessions" / episode.episode_id
+        # A session that failed to run left no record, so a rerun starts its directory again.
+        shutil.rmtree(session_dir, ignore_errors=True)
+        session_dir.mkdir(parents=True)
+        answer = session_dir / "answer.json"
+        workdir = Path(tempfile.mkdtemp(prefix="diagnosis-"))
+        try:
+            (workdir / TRACE_FILE).write_text(episode.text, encoding="utf-8")
+            session = self.agent.diagnose(
+                self.prompt,
+                workdir,
+                instructions=AGENT_INSTRUCTIONS,
+                tools=self.tools(episode, workdir, answer),
+                log_dir=session_dir,
+            )
+            spend.add(session.input_tokens, session.output_tokens, session.cost_usd)
+            shutil.copytree(workdir, session_dir / "workdir")
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        if not answer.exists():
+            return None, session.final_text or "the session submitted no answer"
+        text = answer.read_text(encoding="utf-8")
+        diagnosis, _ = self.schema.parse(text, episode.episode_id)
+        return diagnosis, None if diagnosis is not None else text
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """What the run loop needs from a run: its settings, what it gives the model, and how it diagnoses one episode.
+
+    ``given(episode)`` is every text the model is given for ``episode``, which
+    is searched for the forbidden terms before any call. ``diagnose(episode,
+    spend, out_dir)`` returns the diagnosis, or ``None`` and the raw reply, and
+    adds each reply's cost to ``spend`` as it arrives.
+    """
+
+    mode: str
+    model: Mapping[str, object]
+    prompt_sha256: str
+    schema_sha256: str
+    examples: tuple[Example, ...]
+    examples_sha256: str | None
+    forbidden_terms: tuple[str, ...]
+    max_total_tokens: int | None
+    max_usd: float | None
+    given: Callable[[Episode], Sequence[str]]
+    diagnose: Callable[[Episode, _Spend, Path], tuple[Diagnosis | None, str | None]]
+
+    def settings(self) -> tuple[object, ...]:
+        """What a record or a summary must share with this run: mode, model, and prompt, schema and examples."""
+        # The model is compared as JSON, since a setting given as a tuple reads back as a list.
+        model = json.loads(json.dumps(dict(self.model)))
+        return (self.mode, model, self.prompt_sha256, self.schema_sha256, self.examples_sha256)
+
+
+def _probes_sha256(mode: str, episode: Episode) -> str | None:
+    return sha256(episode.probes) if is_probe_mode(mode) and episode.probes is not None else None
+
+
+def _run(plan: _Plan, episodes: Sequence[Episode], out_dir: Path) -> dict[str, object]:
+    """Diagnose every episode not yet in ``out_dir``, then write and return the summary."""
+    _check(plan, episodes)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    done = _load(plan, out_dir / DIAGNOSES_FILE, {episode.episode_id: episode for episode in episodes})
+    unrecorded = _unrecorded(plan, out_dir / SUMMARY_FILE)
+    totals, causes = _Spend(), Counter(record.cause for record in done.values())
+    totals.merge(unrecorded)
+    for record in done.values():
+        totals.add(record.input_tokens, record.output_tokens, record.cost_usd, record.attempts)
+    status, error = "complete", None
+    with (out_dir / DIAGNOSES_FILE).open("a", encoding="utf-8") as rows:
+        for episode in episodes:
+            if episode.episode_id in done:
+                continue
+            status = _stop_reason(plan, totals)
+            if status != "complete":
+                break
+            spend = _Spend()
+            try:
+                diagnosis, raw_reply = plan.diagnose(episode, spend, out_dir)
+            except HoningError as failure:
+                # A failed call leaves the episode undiagnosed, so a rerun tries it again. The replies before
+                # it were paid for, so they count toward the caps, in this run and every rerun.
+                unrecorded.merge(spend)
+                totals.merge(spend)
+                status, error = "chat_error", str(failure)
+                break
+            record = DiagnosisRecord(
+                episode_id=episode.episode_id,
+                mode=plan.mode,
+                model=plan.model,
+                prompt_sha256=plan.prompt_sha256,
+                schema_sha256=plan.schema_sha256,
+                input_sha256=sha256(episode.text),
+                probes_sha256=_probes_sha256(plan.mode, episode),
+                examples_sha256=plan.examples_sha256,
+                input_tokens=spend.input_tokens,
+                output_tokens=spend.output_tokens,
+                cost_usd=spend.cost_usd,
+                attempts=spend.attempts,
+                diagnosis=diagnosis,
+                raw_reply=raw_reply,
+            )
+            rows.write(canonical(record.to_json()) + "\n")
+            rows.flush()
+            totals.merge(spend)
+            causes[record.cause] += 1
+    summary: dict[str, object] = {
+        "status": status,
+        "mode": plan.mode,
+        "episodes": len(episodes),
+        "diagnosed": sum(causes.values()),
+        "causes": {cause: causes[cause] for cause in (*get_args(Cause), INVALID)},
+        "input_tokens": totals.input_tokens,
+        "output_tokens": totals.output_tokens,
+        "cost_usd": totals.cost_usd,
+        "attempts": totals.attempts,
+        "unrecorded": unrecorded.to_json(),
+        "max_total_tokens": plan.max_total_tokens,
+        "max_usd": plan.max_usd,
+        "model": dict(plan.model),
+        "prompt_sha256": plan.prompt_sha256,
+        "schema_sha256": plan.schema_sha256,
+        "examples_sha256": plan.examples_sha256,
+    }
+    if error is not None:
+        summary["error"] = error
+    (out_dir / SUMMARY_FILE).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
+
+
+def _check(plan: _Plan, episodes: Sequence[Episode]) -> None:
+    """Refuse, before any call, episodes the run cannot diagnose or whose requests would leak a term."""
+    ids = [episode.episode_id for episode in episodes]
+    repeated = sorted(name for name, count in Counter(ids).items() if count > 1)
+    require(not repeated, f"episode ids must be unique, repeated: {repeated}")
+    if is_probe_mode(plan.mode):
+        missing = [episode.episode_id for episode in episodes if episode.probes is None]
+        require(not missing, f"the {plan.mode} mode needs probe results for every episode, missing: {missing}")
+    texts = {sha256(episode.text) for episode in episodes}
+    leaked = [
+        example.episode_id for example in plan.examples if example.episode_id in ids or sha256(example.text) in texts
+    ]
+    require(not leaked, f"examples taken from episodes under diagnosis: {leaked}")
+    hits = []
+    for episode in episodes:
+        request = "\n".join(plan.given(episode)).lower()
+        terms = [term for term in plan.forbidden_terms if term.lower() in request]
+        if terms:
+            hits.append(f"{episode.episode_id} ({', '.join(terms)})")
+    require(not hits, f"requests contain forbidden terms, so no call was made: {'; '.join(hits)}")
+
+
+def _load(plan: _Plan, path: Path, episodes: Mapping[str, Episode]) -> dict[str, DiagnosisRecord]:
+    """The records already in ``path``; refuses any this run would not have made the same way."""
+    if not path.exists():
+        return {}
+    done: dict[str, DiagnosisRecord] = {}
+    settings = plan.settings()
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        try:
+            record = DiagnosisRecord.from_json(json.loads(line))
+        except (json.JSONDecodeError, ContractError) as error:
+            raise ContractError(f"{path}:{number} is not a diagnosis record: {error}") from None
+        where = f"{path}:{number} ({record.episode_id})"
+        require(record.episode_id not in done, f"{where} repeats an episode")
+        require(record.episode_id in episodes, f"{where} is not one of this run's episodes")
+        episode = episodes[record.episode_id]
+        require(
+            (record.mode, dict(record.model), record.prompt_sha256, record.schema_sha256, record.examples_sha256)
+            == settings,
+            f"{where} was made with another mode, model, prompt, schema or examples",
+        )
+        require(
+            (record.input_sha256, record.probes_sha256) == (sha256(episode.text), _probes_sha256(plan.mode, episode)),
+            f"{where} was made from another text or probe results",
+        )
+        done[record.episode_id] = record
+    return done
+
+
+def _unrecorded(plan: _Plan, path: Path) -> _Spend:
+    """The spend on replies with no record, from the summary a run here wrote last."""
+    if not path.exists():
+        return _Spend()
+    names = ("mode", "model", "prompt_sha256", "schema_sha256", "examples_sha256")
+    try:
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        settings = tuple(summary[name] for name in names)
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        raise ContractError(f"{path} is not a diagnosis summary: {error}") from None
+    require(
+        settings == plan.settings(),
+        f"{path} was written by a run with another mode, model, prompt, schema or examples",
+    )
+    spent = summary.get("unrecorded", {})
+    try:
+        unrecorded = _Spend(**spent)
+    except TypeError as error:
+        raise ContractError(f"{path}'s unrecorded spend does not have the expected fields: {error}") from None
+    require(
+        all(isinstance(count, int) and count >= 0 for count in (unrecorded.input_tokens, unrecorded.output_tokens))
+        and isinstance(unrecorded.attempts, int)
+        and unrecorded.attempts >= 0,
+        f"{path}'s unrecorded token and attempt counts must be integers >= 0",
+    )
+    return unrecorded
+
+
+def _stop_reason(plan: _Plan, totals: _Spend) -> str:
+    if plan.max_total_tokens is not None and totals.input_tokens + totals.output_tokens >= plan.max_total_tokens:
+        return "token_cap"
+    if plan.max_usd is not None:
+        if totals.cost_usd is None:
+            return "unpriced"
+        if totals.cost_usd >= plan.max_usd:
+            return "dollar_cap"
+    return "complete"
 
 
 __all__ = [
+    "AGENT_INSTRUCTIONS",
+    "AGENT_MODE",
     "MODES",
+    "TRACE_FILE",
+    "AgentDiagnosisRun",
+    "AgentSession",
     "AnswerSchema",
     "Cause",
     "DiagnosedDecision",
     "Diagnosis",
+    "DiagnosisAgent",
     "DiagnosisRecord",
     "DiagnosisRun",
     "Episode",
