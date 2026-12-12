@@ -3,36 +3,39 @@
 import argparse
 import json
 import random
+from collections.abc import Iterable
 from hashlib import sha256
 from pathlib import Path
 from statistics import mean
+from typing import Any
 
 CHOOSERS = ("system2", "round_robin", "alternation", "ucb", "cheapest")
 ARMS = ("gepa", "sft")
+JsonObject = dict[str, Any]
 
 
-def read(path):
+def read(path: Path) -> Any:
     return json.loads(path.read_text())
 
 
-def digest(path):
+def digest(path: Path) -> str:
     return sha256(path.read_bytes()).hexdigest()
 
 
-def write(path, data):
+def write(path: Path, data: JsonObject) -> None:
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
     temporary.replace(path)
 
 
-def interval(values, draws, rng, alpha):
+def interval(values: list[float], draws: int, rng: random.Random, alpha: float) -> list[float] | None:
     if len(values) < 2:
         return None
     samples = sorted(mean(rng.choices(values, k=len(values))) for _ in range(draws))
     return [samples[int(draws * alpha / 2)], samples[min(draws - 1, int(draws * (1 - alpha / 2)))]]
 
 
-def game_audit(directory):
+def game_audit(directory: Path) -> tuple[list[JsonObject], list[JsonObject], list[JsonObject], list[JsonObject]]:
     controls = []
     wrong_doors = []
     ambiguous = []
@@ -68,7 +71,7 @@ def game_audit(directory):
     return controls, wrong_doors, ambiguous, all_games
 
 
-def score(directory, manifest_path):
+def score(directory: Path, manifest_path: Path) -> JsonObject:
     manifest = read(manifest_path)
     choices = read(directory / "choices.json")
     if (
@@ -191,11 +194,11 @@ def score(directory, manifest_path):
     return result
 
 
-def add_or_zero(value):
+def add_or_zero(value: float | None) -> float:
     return 0.0 if value is None else value
 
 
-def mean_or_none(values):
+def mean_or_none(values: Iterable[float | None]) -> float | None:
     observed = [value for value in values if value is not None]
     return mean(observed) if observed else None
 
