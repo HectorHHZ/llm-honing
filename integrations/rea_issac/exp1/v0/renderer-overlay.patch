@@ -1,0 +1,42 @@
+diff --git a/honing/backends/rea_issac_agent/ascii_observation_ablation.py b/honing/backends/rea_issac_agent/ascii_observation_ablation.py
+index 0da44e4..537173a 100644
+--- a/honing/backends/rea_issac_agent/ascii_observation_ablation.py
++++ b/honing/backends/rea_issac_agent/ascii_observation_ablation.py
+@@ -14,7 +14,8 @@ BOSS_FOOTPRINT = "ascii-v6-boss-footprint"
+ COMBINED = "ascii-v6-full-detail-boss-footprint"
+ TWO_MAP = "ascii-v6-two-map"
+ TWO_MAP_FOOTPRINT = "ascii-v6-two-map-boss-footprint"
+-PROFILES = (BASE, FULL_DETAIL, BOSS_FOOTPRINT, COMBINED, TWO_MAP, TWO_MAP_FOOTPRINT)
++NO_BULLET_VELOCITY = "ascii-v6-no-bullet-velocity"
++PROFILES = (BASE, FULL_DETAIL, BOSS_FOOTPRINT, COMBINED, TWO_MAP, TWO_MAP_FOOTPRINT, NO_BULLET_VELOCITY)
+
+
+ def _full_detail_map(observation: dict[str, Any]) -> list[str]:
+@@ -90,9 +91,12 @@ def render_ablation_request(
+     if profile not in PROFILES:
+         raise ValueError(f"unknown observation profile: {profile}")
+     request = render_ascii_v6_request(model_request, observation, previous)
+-    if profile == BASE:
+-        return request
+     lines = request["parts"]["essential"][0].splitlines()
++    objective = model_request["questions"]["move"]["instructions"].split("\n", 1)[0]
++    if objective.startswith("Pilot objective: "):
++        lines[0] = objective
++    if profile == NO_BULLET_VELOCITY:
++        lines = [line for line in lines if not line.startswith("Hostile bullets relative to player")]
+     if profile in (FULL_DETAIL, COMBINED, TWO_MAP, TWO_MAP_FOOTPRINT):
+         start = next(i for i, line in enumerate(lines) if line.startswith("Nearby room view"))
+         end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("Player: "))
+diff --git a/honing/backends/rea_issac_agent/match.py b/honing/backends/rea_issac_agent/match.py
+index 3dd85c1..f0ba915 100644
+--- a/honing/backends/rea_issac_agent/match.py
++++ b/honing/backends/rea_issac_agent/match.py
+@@ -39,7 +39,6 @@ def _renderer_checksum(profile: str) -> str:
+         raise ValueError("unknown observation profile")
+     root = Path(__file__).parent
+     names = [f"ascii_observation{suffix}.py" for suffix in ("", "_v2", "_v3", "_v4", "_v5", "_v6")]
+-    if profile != BASE:
+-        names.append("ascii_observation_ablation.py")
++    names.append("ascii_observation_ablation.py")
+     data = b"".join((root / name).read_bytes() for name in names)
+     return hashlib.sha256(data).hexdigest()

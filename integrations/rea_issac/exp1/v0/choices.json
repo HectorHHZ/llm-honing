@@ -1,0 +1,300 @@
+{
+  "warmup_sha256": "bfbc0997dfc6e9a936d434a0986be34b531c081c5a0553398f3294bf40e3cd92",
+  "groups": {
+    "one-room-1": {
+      "seed": 3462564939,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "weights",
+        "method": "sft",
+        "source": "codex_probe_diagnosis",
+        "raw_cause": "weights",
+        "parse_error": null,
+        "proof": "The baseline and both revised prompts selected NONE at all four probes. Native replay showed that moving W or NE avoided one point of damage at each probe. At tick 483, moving NE kept the episode running through tick 495 with one health. The prompt changes raised the probabilities of the replay-supported moves slightly while leaving every selected action unchanged. The repeated misses support a weights diagnosis under the tested prompts. The replay establishes local benefits and leaves the eventual episode outcome unknown.",
+        "confidence": 0.95,
+        "probe_calls": 12,
+        "wall_seconds": 107.62979054413154,
+        "input_tokens": 14244,
+        "output_tokens": 121,
+        "api_usd": null
+      },
+      "choices": {
+        "system2": "sft",
+        "round_robin": "sft",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    },
+    "one-room-2": {
+      "seed": 2294041680,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "uncertain",
+        "method": "keep-current",
+        "source": "task_passed",
+        "probe_calls": 0,
+        "wall_seconds": 69.64887380274013
+      },
+      "choices": {
+        "system2": "keep-current",
+        "round_robin": "sft",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    },
+    "one-room-3": {
+      "seed": 2973732761,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "uncertain",
+        "method": "keep-current",
+        "source": "task_passed",
+        "probe_calls": 0,
+        "wall_seconds": 93.77260382240638
+      },
+      "choices": {
+        "system2": "keep-current",
+        "round_robin": "sft",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    },
+    "one-room-4": {
+      "seed": 1055546332,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "uncertain",
+        "method": "keep-current",
+        "source": "fewer_than_two_native_counterfactuals",
+        "probe_calls": 0,
+        "wall_seconds": 116.75908662891015
+      },
+      "choices": {
+        "system2": "keep-current",
+        "round_robin": "gepa",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    },
+    "two-room-1": {
+      "seed": 2480176085,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "uncertain",
+        "method": "keep-current",
+        "source": "task_passed",
+        "probe_calls": 0,
+        "wall_seconds": 77.14746623765677
+      },
+      "choices": {
+        "system2": "keep-current",
+        "round_robin": "sft",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    },
+    "two-room-2": {
+      "seed": 1914151320,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "harness",
+        "method": "gepa",
+        "source": "codex_probe_diagnosis",
+        "raw_cause": "harness",
+        "parse_error": null,
+        "proof": "At tick 228, both instruction changes under the same weights switched the choice from SW to N. Native replay showed that N avoided one damage with the same kills and enemy HP. At tick 234, neither revised prompt selected the replay-supported NW move, and the N they selected has no reported native branch at that tick. The evidence supports a prompt-sensitive decision error at tick 228. Whether that correction would have prevented the timeout remains unknown.",
+        "confidence": 0.82,
+        "probe_calls": 6,
+        "wall_seconds": 106.87235762093042,
+        "input_tokens": 13696,
+        "output_tokens": 118,
+        "api_usd": null
+      },
+      "choices": {
+        "system2": "gepa",
+        "round_robin": "gepa",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    },
+    "two-room-3": {
+      "seed": 558008717,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "uncertain",
+        "method": "keep-current",
+        "source": "fewer_than_two_native_counterfactuals",
+        "probe_calls": 0,
+        "wall_seconds": 87.10263981577009
+      },
+      "choices": {
+        "system2": "keep-current",
+        "round_robin": "gepa",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    },
+    "two-room-4": {
+      "seed": 792422900,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "uncertain",
+        "method": "keep-current",
+        "source": "task_passed",
+        "probe_calls": 0,
+        "wall_seconds": 120.41005109390244
+      },
+      "choices": {
+        "system2": "keep-current",
+        "round_robin": "gepa",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    },
+    "warden-1": {
+      "seed": 3852129820,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "harness",
+        "method": "gepa",
+        "source": "codex_probe_diagnosis",
+        "raw_cause": "harness",
+        "parse_error": null,
+        "proof": "At tick 582, one instruction change under the same weights switched the choice from NONE to NE. The native NE branch avoided one point of damage with the same kill count and enemy HP. The tested prompts missed the replay-supported alternatives at the other three probes, so the evidence establishes a local instruction benefit but leaves its effect on the episode outcome unresolved.",
+        "confidence": 0.8,
+        "probe_calls": 12,
+        "wall_seconds": 119.1632054848451,
+        "input_tokens": 14245,
+        "output_tokens": 121,
+        "api_usd": null
+      },
+      "choices": {
+        "system2": "gepa",
+        "round_robin": "sft",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    },
+    "warden-2": {
+      "seed": 2986096076,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "weights",
+        "method": "sft",
+        "source": "codex_probe_diagnosis",
+        "raw_cause": "weights",
+        "parse_error": null,
+        "proof": "At all four probed decisions, the native replay alternative avoided one point of damage while preserving kills and enemy HP over the replay window. The baseline and both instruction variants selected the original move at every probe, systematically missing the supported corrections. The evidence shows no controller divergence. The replay windows overlap, so the local benefits cannot be added up or taken as evidence that the episode would have been won.",
+        "confidence": 0.87,
+        "probe_calls": 12,
+        "wall_seconds": 98.70224779214186,
+        "input_tokens": 14243,
+        "output_tokens": 107,
+        "api_usd": null
+      },
+      "choices": {
+        "system2": "sft",
+        "round_robin": "gepa",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    },
+    "warden-3": {
+      "seed": 3589743710,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "weights",
+        "method": "sft",
+        "source": "codex_probe_diagnosis",
+        "raw_cause": "weights",
+        "parse_error": null,
+        "proof": "In all four native replay probes, the alternative avoided one point of damage with the same kill count and enemy HP at the branch endpoint. The baseline and both revised prompts selected the original move in every probe, systematically missing the replay-supported corrections. The evidence supports a weights diagnosis for these local decisions. The effect on the episode outcome remains unknown.",
+        "confidence": 0.9,
+        "probe_calls": 12,
+        "wall_seconds": 60.94096343839192,
+        "input_tokens": 14243,
+        "output_tokens": 96,
+        "api_usd": null
+      },
+      "choices": {
+        "system2": "sft",
+        "round_robin": "gepa",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    },
+    "warden-4": {
+      "seed": 1011154691,
+      "cost_estimates": {
+        "gepa": 111.10512784804814,
+        "sft": 280.7358140829019
+      },
+      "diagnosis": {
+        "cause": "weights",
+        "method": "sft",
+        "source": "codex_probe_diagnosis",
+        "raw_cause": "weights",
+        "parse_error": null,
+        "proof": "At all four probed decisions, native replay showed that an alternative avoided one point of damage while matching the logged branch's kills and remaining enemy health. The baseline and both prompt variants selected the original move at every probe, systematically missing the supported corrections. The evidence shows no controller discrepancy and does not establish whether combining the corrections would have won the episode.",
+        "confidence": 0.93,
+        "probe_calls": 12,
+        "wall_seconds": 97.74240895290859,
+        "input_tokens": 14235,
+        "output_tokens": 98,
+        "api_usd": null
+      },
+      "choices": {
+        "system2": "sft",
+        "round_robin": "gepa",
+        "alternation": "gepa",
+        "ucb": "sft",
+        "cheapest": "gepa"
+      }
+    }
+  },
+  "manifest_sha256": "0dea601ea47bfe4abfe15ec40a0fc56f909de6d3974aa9a8c1e8373b27a6b3a4"
+}
