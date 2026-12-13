@@ -249,6 +249,16 @@ def test_an_example_whose_answer_the_schema_refuses_is_refused() -> None:
 
 
 @pytest.mark.unit
+def test_a_probe_fewshot_example_without_probe_results_is_refused() -> None:
+    bare = Example("dev003", "A reviewed game with no probes.", EXAMPLE.answer)
+
+    with pytest.raises(ContractError, match=r"probe results for every example, missing: \['dev003'\]"):
+        make_run(FakeChatModel([]), "probe+fewshot", examples=(EXAMPLE, bare))
+    # In read+fewshot no example's probe results are shown, so one without them is fine.
+    make_run(FakeChatModel([]), "read+fewshot", examples=(bare,))
+
+
+@pytest.mark.unit
 def test_a_request_with_a_forbidden_term_is_refused_before_any_call(tmp_path: Path) -> None:
     leaky = Episode("ab003", "The INJECTED controller swapped the turn.")
     chat = FakeChatModel([answer(), answer(), answer()])
@@ -292,6 +302,40 @@ def test_a_failed_call_stops_the_run_and_leaves_the_episode_for_a_rerun(tmp_path
     assert (result["status"], result["diagnosed"]) == ("chat_error", 1)
     assert "no scripted replies left" in str(result["error"])
     assert [record.episode_id for record in records(tmp_path)] == ["ab001"]
+
+
+@pytest.mark.unit
+def test_the_replies_before_a_failed_call_count_toward_the_caps_in_every_rerun(tmp_path: Path) -> None:
+    # The first reply is malformed, and the retry's call fails: one reply was paid for and nothing was recorded.
+    first = make_run(FakeChatModel(["not json"], cost_per_call=0.25), max_usd=1.0).run(EPISODES[:1], tmp_path)
+
+    assert (first["status"], first["diagnosed"], first["attempts"], first["cost_usd"]) == ("chat_error", 0, 1, 0.25)
+    assert first["unrecorded"] == {
+        "input_tokens": first["input_tokens"],
+        "output_tokens": first["output_tokens"],
+        "cost_usd": 0.25,
+        "attempts": 1,
+    }
+    assert first["input_tokens"] > 0 and not (tmp_path / DIAGNOSES_FILE).read_text(encoding="utf-8")
+
+    capped = FakeChatModel([answer()], cost_per_call=0.25)
+    assert make_run(capped, max_usd=0.2).run(EPISODES[:1], tmp_path)["status"] == "dollar_cap"
+    assert capped.conversations == []
+
+    rerun = make_run(FakeChatModel([answer()], cost_per_call=0.25), max_usd=1.0).run(EPISODES[:1], tmp_path)
+
+    [record] = records(tmp_path)
+    assert (rerun["status"], rerun["attempts"], rerun["unrecorded"]) == ("complete", 2, first["unrecorded"])
+    assert rerun["cost_usd"] == pytest.approx(0.5)
+    assert rerun["input_tokens"] == first["input_tokens"] + record.input_tokens
+
+
+@pytest.mark.unit
+def test_a_rerun_refuses_a_summary_written_another_way(tmp_path: Path) -> None:
+    make_run(FakeChatModel(["not json"])).run(EPISODES[:1], tmp_path)
+
+    with pytest.raises(ContractError, match="written by a run with another mode"):
+        make_run(FakeChatModel([]), temperature=0.7).run(EPISODES[:1], tmp_path)
 
 
 @pytest.mark.unit

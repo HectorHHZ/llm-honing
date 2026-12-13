@@ -28,9 +28,11 @@ shape the shared runner writes, so ``integrations/_shared/exp0/score.py``
 scores it. It writes ``summary.json`` when it stops. A run in a directory
 that already has records skips their episodes, and refuses records made with
 another mode, model, prompt, schema or example set, or from an episode whose
-text has changed. The token and dollar caps count every reply in
-``diagnoses.jsonl``, so a rerun does not start a fresh budget, and are checked
-before each episode, so the last episode's replies can pass them.
+text has changed. The token and dollar caps count every reply the runs in a
+directory received: those in ``diagnoses.jsonl``, and those of an episode whose
+later call failed, which ``summary.json`` keeps as ``unrecorded``. So a rerun
+does not start a fresh budget. The caps are checked before each episode, so the
+last episode's replies can pass them.
 
 Before any call, every request is built and searched for the forbidden terms,
 ignoring case, and one hit refuses the run, so a label cannot leak into a
@@ -49,7 +51,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -472,19 +474,30 @@ def _violation(value: object, schema: Mapping[str, object], where: str) -> str |
 
 
 @dataclass
-class _Totals:
+class _Spend:
+    """The tokens, dollars and calls of some replies. The dollars are ``None`` once a reply has no price."""
+
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float | None = 0.0
     attempts: int = 0
-    causes: Counter[str] = field(default_factory=Counter)
 
-    def add(self, record: DiagnosisRecord) -> None:
-        self.input_tokens += record.input_tokens
-        self.output_tokens += record.output_tokens
-        self.attempts += record.attempts
-        self.cost_usd = None if self.cost_usd is None or record.cost_usd is None else self.cost_usd + record.cost_usd
-        self.causes[record.cause] += 1
+    def add(self, input_tokens: int, output_tokens: int, cost_usd: float | None, attempts: int = 1) -> None:
+        self.input_tokens += input_tokens
+        self.output_tokens += output_tokens
+        self.attempts += attempts
+        self.cost_usd = None if self.cost_usd is None or cost_usd is None else self.cost_usd + cost_usd
+
+    def merge(self, other: _Spend) -> None:
+        self.add(other.input_tokens, other.output_tokens, other.cost_usd, other.attempts)
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cost_usd": self.cost_usd,
+            "attempts": self.attempts,
+        }
 
 
 @dataclass(frozen=True)
@@ -493,7 +506,8 @@ class DiagnosisRun:
 
     ``model_settings`` is what a record keeps of the chat model, such as
     :meth:`LiteLLMChatModel.settings`, and must hold no key. ``examples`` are
-    given exactly in the few-shot modes. ``max_total_tokens`` caps input and
+    given exactly in the few-shot modes, and in ``probe+fewshot`` each needs
+    probe results. ``max_total_tokens`` caps input and
     output tokens together; either cap is ``None`` for no cap. A dollar cap
     needs a chat model whose ``prices_replies()`` is true, as a campaign's
     dollar budget does, and stops the run if a reply comes back unpriced.
@@ -529,6 +543,10 @@ class DiagnosisRun:
         for example in self.examples:
             _, problem = self.schema.parse(canonical(dict(example.answer)), example.episode_id)
             require(problem is None, f"example {example.episode_id}'s answer: {problem}")
+        if is_probe_mode(self.mode):
+            # An example without probe results would show the model a turn unlike the episode's.
+            missing = [example.episode_id for example in self.examples if example.probes is None]
+            require(not missing, f"the {self.mode} mode needs probe results for every example, missing: {missing}")
 
     @property
     def model(self) -> dict[str, object]:
@@ -562,9 +580,11 @@ class DiagnosisRun:
         self._check(episodes)
         out_dir.mkdir(parents=True, exist_ok=True)
         done = self._load(out_dir / DIAGNOSES_FILE, {episode.episode_id: episode for episode in episodes})
-        totals = _Totals()
+        unrecorded = self._unrecorded(out_dir / SUMMARY_FILE)
+        totals, causes = _Spend(), Counter(record.cause for record in done.values())
+        totals.merge(unrecorded)
         for record in done.values():
-            totals.add(record)
+            totals.add(record.input_tokens, record.output_tokens, record.cost_usd, record.attempts)
         status, error = "complete", None
         with (out_dir / DIAGNOSES_FILE).open("a", encoding="utf-8") as rows:
             for episode in episodes:
@@ -573,25 +593,31 @@ class DiagnosisRun:
                 status = self._stop_reason(totals)
                 if status != "complete":
                     break
+                spend = _Spend()
                 try:
-                    record = self._diagnose(episode)
+                    record = self._diagnose(episode, spend)
                 except HoningError as failure:
-                    # A failed call leaves the episode undiagnosed, so a rerun tries it again.
+                    # A failed call leaves the episode undiagnosed, so a rerun tries it again. The replies before
+                    # it were paid for, so they count toward the caps, in this run and every rerun.
+                    unrecorded.merge(spend)
+                    totals.merge(spend)
                     status, error = "chat_error", str(failure)
                     break
                 rows.write(canonical(record.to_json()) + "\n")
                 rows.flush()
-                totals.add(record)
+                totals.merge(spend)
+                causes[record.cause] += 1
         summary: dict[str, object] = {
             "status": status,
             "mode": self.mode,
             "episodes": len(episodes),
-            "diagnosed": sum(totals.causes.values()),
-            "causes": {cause: totals.causes[cause] for cause in (*get_args(Cause), INVALID)},
+            "diagnosed": sum(causes.values()),
+            "causes": {cause: causes[cause] for cause in (*get_args(Cause), INVALID)},
             "input_tokens": totals.input_tokens,
             "output_tokens": totals.output_tokens,
             "cost_usd": totals.cost_usd,
             "attempts": totals.attempts,
+            "unrecorded": unrecorded.to_json(),
             "max_total_tokens": self.max_total_tokens,
             "max_usd": self.max_usd,
             "model": self.model,
@@ -632,8 +658,7 @@ class DiagnosisRun:
         if not path.exists():
             return {}
         done: dict[str, DiagnosisRecord] = {}
-        # Compared as JSON, since a setting given as a tuple reads back as a list.
-        model = json.loads(json.dumps(self.model))
+        settings = self._settings()
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
             try:
                 record = DiagnosisRecord.from_json(json.loads(line))
@@ -645,7 +670,7 @@ class DiagnosisRun:
             episode = episodes[record.episode_id]
             require(
                 (record.mode, dict(record.model), record.prompt_sha256, record.schema_sha256, record.examples_sha256)
-                == (self.mode, model, sha256(self.prompt), sha256(self.schema.text), self.examples_sha256),
+                == settings,
                 f"{where} was made with another mode, model, prompt, schema or examples",
             )
             require(
@@ -655,7 +680,40 @@ class DiagnosisRun:
             done[record.episode_id] = record
         return done
 
-    def _stop_reason(self, totals: _Totals) -> str:
+    def _settings(self) -> tuple[object, ...]:
+        """What a record or a summary must share with this run: mode, model, and prompt, schema and examples."""
+        # The model is compared as JSON, since a setting given as a tuple reads back as a list.
+        model = json.loads(json.dumps(self.model))
+        return (self.mode, model, sha256(self.prompt), sha256(self.schema.text), self.examples_sha256)
+
+    def _unrecorded(self, path: Path) -> _Spend:
+        """The spend on replies with no record, from the summary a run here wrote last."""
+        if not path.exists():
+            return _Spend()
+        names = ("mode", "model", "prompt_sha256", "schema_sha256", "examples_sha256")
+        try:
+            summary = json.loads(path.read_text(encoding="utf-8"))
+            settings = tuple(summary[name] for name in names)
+        except (json.JSONDecodeError, KeyError, TypeError) as error:
+            raise ContractError(f"{path} is not a diagnosis summary: {error}") from None
+        require(
+            settings == self._settings(),
+            f"{path} was written by a run with another mode, model, prompt, schema or examples",
+        )
+        spent = summary.get("unrecorded", {})
+        try:
+            unrecorded = _Spend(**spent)
+        except TypeError as error:
+            raise ContractError(f"{path}'s unrecorded spend does not have the expected fields: {error}") from None
+        require(
+            all(isinstance(count, int) and count >= 0 for count in (unrecorded.input_tokens, unrecorded.output_tokens))
+            and isinstance(unrecorded.attempts, int)
+            and unrecorded.attempts >= 0,
+            f"{path}'s unrecorded token and attempt counts must be integers >= 0",
+        )
+        return unrecorded
+
+    def _stop_reason(self, totals: _Spend) -> str:
         if self.max_total_tokens is not None and totals.input_tokens + totals.output_tokens >= self.max_total_tokens:
             return "token_cap"
         if self.max_usd is not None:
@@ -668,15 +726,12 @@ class DiagnosisRun:
     def _probes_sha256(self, episode: Episode) -> str | None:
         return sha256(episode.probes) if is_probe_mode(self.mode) and episode.probes is not None else None
 
-    def _diagnose(self, episode: Episode) -> DiagnosisRecord:
+    def _diagnose(self, episode: Episode, spend: _Spend) -> DiagnosisRecord:
+        """The record of ``episode``. Each reply is added to ``spend`` as it arrives, so a failed call loses none."""
         messages = self.messages(episode)
-        input_tokens = output_tokens = 0
-        cost: float | None = 0.0
         for attempt in (1, 2):
             reply = self.chat.complete(messages, max_tokens=self.max_tokens, temperature=self.temperature)
-            input_tokens += reply.input_tokens
-            output_tokens += reply.output_tokens
-            cost = None if cost is None or reply.cost_usd is None else cost + reply.cost_usd
+            spend.add(reply.input_tokens, reply.output_tokens, reply.cost_usd)
             diagnosis, problem = self.schema.parse(reply.text, episode.episode_id)
             if diagnosis is not None or attempt == 2:
                 break
@@ -694,10 +749,10 @@ class DiagnosisRun:
             input_sha256=sha256(episode.text),
             probes_sha256=self._probes_sha256(episode),
             examples_sha256=self.examples_sha256,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cost_usd=cost,
-            attempts=attempt,
+            input_tokens=spend.input_tokens,
+            output_tokens=spend.output_tokens,
+            cost_usd=spend.cost_usd,
+            attempts=spend.attempts,
             diagnosis=diagnosis,
             raw_reply=None if diagnosis is not None else reply.text,
         )
