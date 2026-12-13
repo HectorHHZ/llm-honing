@@ -23,6 +23,7 @@ from honing.harness.diagnosis import (
     DIAGNOSES_FILE,
     SUMMARY_FILE,
     TRACE_FILE,
+    WITHHELD_FILE,
     AgentDiagnosisRun,
     AgentSession,
     AnswerSchema,
@@ -73,6 +74,16 @@ class AnsweringAgent:
         if self.answer is not None:
             Path(tools[tools.index("--answer") + 1]).write_text(self.answer)
         return AgentSession(input_tokens=self.tokens, output_tokens=50, cost_usd=self.cost, final_text="I am done.")
+
+
+class WithholdingAgent(AnsweringAgent):
+    """A session whose tool server withheld an answer: it marks the session, and the agent answers anyway."""
+
+    def diagnose(self, prompt: str, workdir: Path, **kwargs: object) -> AgentSession:  # type: ignore[override]
+        session = super().diagnose(prompt, workdir, **kwargs)  # type: ignore[arg-type]
+        tools: Sequence[str] = kwargs["tools"]  # type: ignore[assignment]
+        Path(tools[tools.index("--answer") + 1]).with_name(WITHHELD_FILE).write_text("withheld\n")
+        return session
 
 
 class FailingAgent(AnsweringAgent):
@@ -146,9 +157,29 @@ def test_a_forbidden_term_in_what_the_agent_is_given_refuses_the_run_before_any_
 
 
 @pytest.mark.unit
-def test_an_episode_id_that_cannot_name_a_directory_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("episode_id", [".", "..", "../ab001", ".hidden", "a/b"])
+def test_an_episode_id_that_cannot_name_a_session_directory_is_refused_and_nothing_is_deleted(
+    tmp_path: Path, episode_id: str
+) -> None:
+    out = tmp_path / "out"
+    make_run(AnsweringAgent()).run(EPISODES[:1], out)
+    before = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
+
     with pytest.raises(ContractError, match="ids must be safe"):
-        make_run(AnsweringAgent()).run([Episode("../ab001", "text")], tmp_path)
+        make_run(AnsweringAgent()).run([EPISODES[0], Episode(episode_id, "text")], out)
+
+    assert sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*")) == before
+    assert [record.episode_id for record in records(out)] == ["ab001"]
+
+
+@pytest.mark.unit
+def test_a_withheld_tool_answer_refuses_the_episode_and_keeps_its_cost(tmp_path: Path) -> None:
+    summary = make_run(WithholdingAgent()).run(EPISODES, tmp_path)
+
+    assert (summary["status"], summary["diagnosed"]) == ("refused", 0)
+    assert "ab001" in str(summary["error"]) and "forbidden term" in str(summary["error"])
+    assert summary["unrecorded"] == {"input_tokens": 1000, "output_tokens": 50, "cost_usd": 0.25, "attempts": 1}
+    assert (tmp_path / DIAGNOSES_FILE).read_text() == ""
 
 
 @pytest.mark.unit
@@ -249,6 +280,77 @@ def test_the_tool_server_hides_the_run_and_its_weights_and_withholds_forbidden_t
         tools_.clean("a FAULT in the controller")
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"strip": "Fire permitted=true."},
+        {"strip": [""]},
+        {"strip": ["x"] * 21},
+        {"replace": [["only one"]]},
+        {"replace": [["-5", "5"]]},
+        {"question": [3]},
+        {"weights": "edited"},
+        {"in_questions": "yes"},
+        {"server": "http://elsewhere"},
+    ],
+)
+def test_the_tool_server_refuses_probe_arguments_its_schema_does_not_allow_before_running_anything(
+    tmp_path: Path, arguments: dict[str, object]
+) -> None:
+    tools_ = tool_server(tmp_path, "--run", str(RUN), "--server", "http://x", "--policy-checksum", RECORDED)
+
+    text, error = tools_.call("probe", arguments)
+
+    # A unit test may start no process, so reaching the probe CLI would fail it.
+    assert error and text.startswith("probe refused") and tools_.probes == 0
+
+
+@pytest.mark.unit
+def test_raw_probe_rows_are_staged_beside_the_answer_and_removed_even_after_a_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = tmp_path / "s3114-blue-destroyed"
+    tools_ = tool_server(tmp_path, "--run", str(run), "--server", "http://x", "--policy-checksum", RECORDED)
+    seen: list[list[str]] = []
+
+    def probe_cli(command: list[str], **_: object) -> object:
+        seen.append(command)
+        staged = Path(command[command.index("--rows") + 1])
+        staged.write_text(json.dumps({"episode_id": run.name, "step": 0, "question": "weapon"}) + "\n")
+        if len(seen) == 2:
+            raise TOOLS.subprocess.TimeoutExpired(command, 600)
+        summary = {"runs": [str(run)], "policy_checksum": RECORDED, "variant": "text", "summary": {}}
+        return TOOLS.subprocess.CompletedProcess(command, 0, json.dumps(summary), "")
+
+    monkeypatch.setattr(TOOLS.subprocess, "run", probe_cli)
+
+    answer, error = tools_.call("probe", {"strip": ["--server=http://elsewhere"], "question": ["weapon"]})
+    timed_out, timeout_error = tools_.call("probe", {})
+
+    staged = Path(seen[0][seen[0].index("--rows") + 1])
+    assert staged.parent == tmp_path and not staged.is_relative_to(tmp_path / "work")
+    assert "--strip=--server=http://elsewhere" in seen[0] and "--question=weapon" in seen[0]
+    assert not error and json.loads(answer) == {"variant": "text", "summary": {}, "rows_file": "probes/probe-1.jsonl"}
+    published = (tmp_path / "work/probes/probe-1.jsonl").read_text()
+    assert json.loads(published)["episode_id"] == "tw001" and run.name not in published
+    assert timeout_error and "stopped" in timed_out
+    assert not list(tmp_path.glob("*.raw.jsonl")) and not (tmp_path / "work/probes/probe-2.jsonl").exists()
+
+
+@pytest.mark.unit
+def test_ending_a_session_drops_the_answer_marks_the_session_and_refuses_every_later_call(tmp_path: Path) -> None:
+    tools_ = tool_server(tmp_path, "--run", str(RUN), "--server", "http://x", "--policy-checksum", RECORDED)
+    assert tools_.call("submit_answer", ANSWER) == ("answer accepted; the last accepted answer counts", False)
+
+    assert tools_.end_session() == (TOOLS.SESSION_OVER, True)
+
+    assert (tmp_path / WITHHELD_FILE).exists() and not (tmp_path / "answer.json").exists()
+    for name, arguments in (("submit_answer", ANSWER), ("probe", {})):
+        assert tools_.call(name, arguments) == (TOOLS.SESSION_OVER, True)
+    assert "forbidden" not in TOOLS.SESSION_OVER
+
+
 @pytest.fixture
 def servers() -> Iterator[tuple[str, str]]:
     recorded = DecisionServer(("127.0.0.1", 0), ForecastModel(0.7, RECORDED))
@@ -285,3 +387,18 @@ def test_a_probe_runs_through_the_probe_cli_and_the_agent_sees_only_neutral_rows
     assert rows and {row["episode_id"] for row in rows} == {"tw001"}
     assert {row["question"] for row in rows} == {"weapon"}
     assert sorted(path.name for path in (tmp_path / "work/probes").iterdir()) == ["probe-1.jsonl", "probe-2.jsonl"]
+    # The raw rows were staged beside the answer and removed; none reached the working directory.
+    assert not list(tmp_path.glob("*.raw.jsonl")) and not list((tmp_path / "work").rglob("*.raw*"))
+
+
+@pytest.mark.functional
+def test_a_probe_answer_holding_a_forbidden_term_ends_the_session(tmp_path: Path, servers: tuple[str, str]) -> None:
+    recorded, _ = servers
+    tools_ = tool_server(tmp_path, "--run", str(RUN), "--server", recorded, "--policy-checksum", RECORDED)
+    tools_.terms = ("reverse_none",)  # an option every row of this round's motion question names
+
+    assert tools_.call("probe", {}) == (TOOLS.SESSION_OVER, True)
+
+    assert (tmp_path / WITHHELD_FILE).exists()
+    assert not list((tmp_path / "work").rglob("*.jsonl")) and not list(tmp_path.glob("*.raw.jsonl"))
+    assert tools_.call("probe", {}) == (TOOLS.SESSION_OVER, True)

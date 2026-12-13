@@ -124,7 +124,16 @@ AGENT_INSTRUCTIONS = (
     "your reply. A refused answer comes back with the reason, so fix it and submit again. Only the last accepted "
     "answer counts, and a session that ends without one counts as invalid."
 )
-_SAFE_ID = re.compile(r"[A-Za-z0-9._-]+")
+# A session's tool server writes this beside the answer when it withholds an answer from the agent.
+WITHHELD_FILE = "withheld"
+# An id names a directory, so it may not start with a dot, which also rules out "." and "..".
+_SAFE_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
+
+
+class EpisodeRefusedError(ContractError):
+    """An episode that cannot be diagnosed without leaking a label, which stops the run before it is scored."""
+
+
 DIAGNOSES_FILE = "diagnoses.jsonl"
 SUMMARY_FILE = "summary.json"
 # The fields an answer may have. A schema naming any other is refused.
@@ -453,6 +462,14 @@ _BOUNDS: dict[str, tuple[str, bool, str]] = {
 }
 
 
+def schema_violation(value: object, schema: Mapping[str, object]) -> str | None:
+    """The first rule of ``schema`` that ``value`` breaks, or ``None``, with the keywords :class:`AnswerSchema` checks.
+
+    For a schema written in code, such as a tool's input schema, whose other keywords are only descriptions.
+    """
+    return _violation(value, schema, "the value")
+
+
 def _violation(value: object, schema: Mapping[str, object], where: str) -> str | None:
     """The first rule of ``schema`` that ``value`` breaks, or ``None``."""
     kind = schema.get("type")
@@ -672,6 +689,13 @@ class AgentDiagnosisRun:
     leaves no valid answer saves the episode as invalid, with its answer or its
     last text as the raw reply.
 
+    When a tool withholds an answer, because it held a forbidden term, the
+    server writes :data:`WITHHELD_FILE` beside the answer and ends the session
+    for the agent. Which probes trip the check can depend on the label, so the
+    session's answer is discarded and the episode refused: the run stops with
+    the status ``refused`` and no record, as a chat run is refused before its
+    first call, and the session's cost stays counted.
+
     The forbidden terms are searched for in what the agent is given before its
     session, the prompt, the instructions and the episode's text. What the agent
     finds during its session is the tools' to check. ``agent_settings`` is what
@@ -717,7 +741,10 @@ class AgentDiagnosisRun:
         return _run(plan, episodes, out_dir)
 
     def _diagnose(self, episode: Episode, spend: _Spend, out_dir: Path) -> tuple[Diagnosis | None, str | None]:
-        session_dir = out_dir / "sessions" / episode.episode_id
+        sessions = (out_dir / "sessions").resolve()
+        session_dir = sessions / episode.episode_id
+        # The id check keeps this a child of sessions/, and so does this check, before anything is deleted.
+        require(session_dir.resolve().parent == sessions, f"episode {episode.episode_id!r} names no session directory")
         # A session that failed to run left no record, so a rerun starts its directory again.
         shutil.rmtree(session_dir, ignore_errors=True)
         session_dir.mkdir(parents=True)
@@ -725,22 +752,35 @@ class AgentDiagnosisRun:
         workdir = Path(tempfile.mkdtemp(prefix="diagnosis-"))
         try:
             (workdir / TRACE_FILE).write_text(episode.text, encoding="utf-8")
-            session = self.agent.diagnose(
-                self.prompt,
-                workdir,
-                instructions=AGENT_INSTRUCTIONS,
-                tools=self.tools(episode, workdir, answer),
-                log_dir=session_dir,
-            )
+            try:
+                session = self.agent.diagnose(
+                    self.prompt,
+                    workdir,
+                    instructions=AGENT_INSTRUCTIONS,
+                    tools=self.tools(episode, workdir, answer),
+                    log_dir=session_dir,
+                )
+            except HoningError:
+                _refuse_if_withheld(episode, session_dir)
+                raise
             spend.add(session.input_tokens, session.output_tokens, session.cost_usd)
             shutil.copytree(workdir, session_dir / "workdir")
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+        _refuse_if_withheld(episode, session_dir)
         if not answer.exists():
             return None, session.final_text or "the session submitted no answer"
         text = answer.read_text(encoding="utf-8")
         diagnosis, _ = self.schema.parse(text, episode.episode_id)
         return diagnosis, None if diagnosis is not None else text
+
+
+def _refuse_if_withheld(episode: Episode, session_dir: Path) -> None:
+    if (session_dir / WITHHELD_FILE).exists():
+        raise EpisodeRefusedError(
+            f"episode {episode.episode_id}: a tool withheld an answer holding a forbidden term, so the session was "
+            f"ended and the episode refused; see {session_dir}"
+        )
 
 
 @dataclass(frozen=True)
@@ -802,7 +842,7 @@ def _run(plan: _Plan, episodes: Sequence[Episode], out_dir: Path) -> dict[str, o
                 # it were paid for, so they count toward the caps, in this run and every rerun.
                 unrecorded.merge(spend)
                 totals.merge(spend)
-                status, error = "chat_error", str(failure)
+                status, error = "refused" if isinstance(failure, EpisodeRefusedError) else "chat_error", str(failure)
                 break
             record = DiagnosisRecord(
                 episode_id=episode.episode_id,
@@ -942,6 +982,7 @@ __all__ = [
     "AGENT_MODE",
     "MODES",
     "TRACE_FILE",
+    "WITHHELD_FILE",
     "AgentDiagnosisRun",
     "AgentSession",
     "AnswerSchema",
@@ -952,5 +993,7 @@ __all__ = [
     "DiagnosisRecord",
     "DiagnosisRun",
     "Episode",
+    "EpisodeRefusedError",
     "Example",
+    "schema_violation",
 ]

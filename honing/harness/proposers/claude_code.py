@@ -38,6 +38,25 @@ from honing.harness.diagnosis import AgentSession
 DEFAULT_TOOLS = ("Read", "Glob", "Grep", "Agent", "Write", "Edit", "Bash")
 #: The exit code a timed-out session reports, as upstream's ``run_cmd`` does.
 TIMEOUT_EXIT_CODE = 124
+#: What a diagnosing agent's Bash may read besides its working directory: what a shell and its tools need on
+#: macOS and Linux. ``/var/select`` is where macOS's ``/usr/bin`` shims find the developer tools.
+SYSTEM_READ = (
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/etc",
+    "/private/etc",
+    "/var/select",
+    "/private/var/select",
+    "/System",
+    "/Library",
+    "/dev",
+    "/opt/homebrew",
+    "/proc",
+    "/sys",
+)
 #: A diagnosing agent's built-in tools, and the MCP tools of its ``diagnosis`` server.
 DIAGNOSIS_TOOLS = ("Read", "Glob", "Grep", "Bash")
 DIAGNOSIS_MCP_TOOLS = ("mcp__diagnosis__submit_answer", "mcp__diagnosis__probe")
@@ -77,6 +96,8 @@ class ClaudeCodeProposer:
             such as ``mcp__diagnosis__submit_answer``.
         max_budget_usd: The CLI's ``--max-budget-usd``: the session stops once
             its calls cost this much.
+        environment: Variables set for the CLI whatever Honing's environment
+            holds, such as a session's own ``TMPDIR``.
 
     ``last_session`` is the stream-json log of the latest session, or ``None``
     before the first.
@@ -97,6 +118,7 @@ class ClaudeCodeProposer:
         mcp_config: Path | None = None,
         mcp_tools: Sequence[str] = (),
         max_budget_usd: float | None = None,
+        environment: Mapping[str, str] | None = None,
     ) -> None:
         require(max_budget_usd is None or max_budget_usd > 0, f"max_budget_usd must be > 0, got {max_budget_usd}")
         self.model = model
@@ -111,6 +133,7 @@ class ClaudeCodeProposer:
         self.mcp_config = mcp_config
         self.mcp_tools = tuple(mcp_tools)
         self.max_budget_usd = max_budget_usd
+        self.fixed_environment = dict(environment or {})
         self.last_session: Path | None = None
         for name in self.inherit:
             require(bool(name) and "=" not in name, f"inherit_environment names variables, got {name!r}")
@@ -158,7 +181,7 @@ class ClaudeCodeProposer:
         }
         if self.base_url is not None:
             inherited["ANTHROPIC_BASE_URL"] = self.base_url
-        return inherited
+        return {**inherited, **self.fixed_environment}
 
     def run(self, prompt: str, workdir: Path, *, instructions: str) -> int:
         executable = shutil.which("claude")
@@ -206,12 +229,24 @@ class ClaudeCodeDiagnoser:
 
     A :class:`~honing.harness.diagnosis.DiagnosisAgent`. Each session runs
     through :class:`ClaudeCodeProposer` with :data:`DIAGNOSIS_TOOLS`, and with
-    the episode's tool server as the ``diagnosis`` MCP server. Its settings,
-    written beside its log, deny reading and editing the home directory, the log
-    directory and every path in ``deny``, and run Bash in Claude Code's sandbox
-    with unsandboxed commands off, which keeps Bash off the network too. Claude
-    Code starts the MCP server itself, outside the sandbox, so the server reads
-    what the agent may not and returns only its tools' answers.
+    the episode's tool server as the ``diagnosis`` MCP server. Reading is denied
+    by default, so labels kept anywhere beside the data stay out of reach. The
+    session's settings, written beside its log:
+
+    - run Bash in Claude Code's sandbox with unsandboxed commands off, which
+      keeps it off the network, and deny it every read
+      (``sandbox.filesystem.denyRead`` of ``/``) except the working directory,
+      the session's own temporary directory, :data:`SYSTEM_READ`, and the
+      ``/tmp`` link and ``cwd-*`` files Claude Code needs to track the shell;
+    - make the file tools refuse reads outside the working directory
+      (``permissions.blockReadsOutsideWorkingDirectories``), and deny them the
+      home directory, the log directory and every path in ``deny``.
+
+    The session's ``TMPDIR`` and ``CLAUDE_CODE_TMPDIR`` point at its own
+    temporary directory, which is removed after the session. Claude Code starts
+    the MCP server itself, outside the sandbox, so the server reads what the
+    agent may not and returns only its tools' answers. These rules were checked
+    live on macOS with Claude Code 2.1.281.
 
     A session's tokens and cost come from the ``result`` event of its log, with
     cache writes and reads counted as input. A session killed at
@@ -267,9 +302,20 @@ class ClaudeCodeDiagnoser:
         require(not inside, f"the session's working directory {workdir} is under a denied path: {inside}")
         # A rule's leading slash anchors it at the file system's root, as Claude Code reads permission paths.
         denied = ["~/**", *(f"/{path}/**" if path.is_dir() else f"/{path}" for path in private)]
+        session_tmp = Path(tempfile.mkdtemp(prefix="diagnosis-tmp-")).resolve()
+        # Claude Code tracks the shell's directory in /tmp/claude-<uid>/cwd-* whatever TMPDIR says.
+        readable = [str(workdir.resolve()), str(session_tmp), "/tmp", f"/private/tmp/claude-{os.getuid()}/cwd-*"]
         settings = {
-            "permissions": {"deny": [f"{tool}({path})" for path in denied for tool in ("Read", "Edit")]},
-            "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False},
+            "permissions": {
+                "deny": [f"{tool}({path})" for path in denied for tool in ("Read", "Edit")],
+                "blockReadsOutsideWorkingDirectories": True,
+            },
+            "sandbox": {
+                "enabled": True,
+                "autoAllowBashIfSandboxed": True,
+                "allowUnsandboxedCommands": False,
+                "filesystem": {"denyRead": ["/"], "allowRead": [*readable, *SYSTEM_READ]},
+            },
         }
         (log_dir / "settings.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
         servers = {"mcpServers": {"diagnosis": {"command": tools[0], "args": list(tools[1:])}}}
@@ -287,8 +333,12 @@ class ClaudeCodeDiagnoser:
             mcp_config=log_dir / "mcp.json",
             mcp_tools=DIAGNOSIS_MCP_TOOLS,
             max_budget_usd=self.max_budget_usd,
+            environment={"TMPDIR": str(session_tmp), "CLAUDE_CODE_TMPDIR": str(session_tmp)},
         )
-        code = proposer.run(prompt, workdir, instructions=instructions)
+        try:
+            code = proposer.run(prompt, workdir, instructions=instructions)
+        finally:
+            shutil.rmtree(session_tmp, ignore_errors=True)
         assert proposer.last_session is not None
         session = session_usage(proposer.last_session)
         if session is None:
