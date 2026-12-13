@@ -17,7 +17,7 @@ from honing.e2e.components import PipelineContext
 from honing.e2e.meta_harness import claude_code, method
 from honing.harness.diagnosis import AgentSession
 from honing.harness.proposers import DEFAULT_TOOLS, TIMEOUT_EXIT_CODE, ClaudeCodeDiagnoser, ClaudeCodeProposer
-from honing.harness.proposers.claude_code import DIAGNOSIS_MCP_TOOLS, DIAGNOSIS_TOOLS, session_usage
+from honing.harness.proposers.claude_code import DIAGNOSIS_MCP_TOOLS, DIAGNOSIS_TOOLS, SYSTEM_READ, session_usage
 
 FAKE_CLAUDE = """#!/bin/sh
 pwd -P > "$FAKE_CLAUDE_RECORD.cwd"
@@ -264,11 +264,20 @@ def test_the_diagnoser_runs_one_sandboxed_session_with_the_tool_server_and_reads
         "mcpServers": {"diagnosis": {"command": "/usr/bin/python3", "args": ["tools.py", "--episode-id", "ab001"]}}
     }
     settings = json.loads((logs / "settings.json").read_text())
-    assert settings["sandbox"] == {
-        "enabled": True,
-        "autoAllowBashIfSandboxed": True,
-        "allowUnsandboxedCommands": False,
-    }
+    sandbox = settings["sandbox"]
+    assert (sandbox["enabled"], sandbox["autoAllowBashIfSandboxed"], sandbox["allowUnsandboxedCommands"]) == (
+        True,
+        True,
+        False,
+    )
+    # Reading is denied by default: the shell sees its working directory, its own temporary directory and the system.
+    session_tmp = _env(record)["TMPDIR"]
+    assert _env(record)["CLAUDE_CODE_TMPDIR"] == session_tmp and not Path(session_tmp).exists()
+    assert sandbox["filesystem"]["denyRead"] == ["/"]
+    readable = sandbox["filesystem"]["allowRead"]
+    assert readable[:3] == [str(workdir.resolve()), session_tmp, "/tmp"] and set(SYSTEM_READ) <= set(readable)
+    assert not any(str(tmp_path / name) in readable for name in ("repo", "inputs.jsonl", "out"))
+    assert settings["permissions"]["blockReadsOutsideWorkingDirectories"] is True
     deny = settings["permissions"]["deny"]
     for rule in ("~/**", f"/{tmp_path / 'repo'}/**", f"/{tmp_path / 'inputs.jsonl'}", f"/{logs.resolve()}/**"):
         assert f"Read({rule})" in deny and f"Edit({rule})" in deny
