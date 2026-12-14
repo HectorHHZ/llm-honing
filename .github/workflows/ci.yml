@@ -99,7 +99,8 @@ jobs:
           # The e2e job runs the tank dry run test. Under coverage it took 9 minutes, and 3.11, which ran it here,
           # hit the 25 minute timeout.
           HONING_SKIP_TANK_DRY_RUN: "1"
-        run: python -m pytest -m "not gpu" --cov --cov-report=term-missing --cov-report=xml
+        # One worker per CPU: serial, this step took 13 to 16 minutes and was most of the run.
+        run: python -m pytest -m "not gpu" -n logical --cov --cov-report=term-missing --cov-report=xml
       - name: Changed lines are tested
         # Tests must cover 80 percent of the Python lines a pull request changes (CONTRIBUTING.md, Tests).
         if: github.event_name == 'pull_request' && matrix.python-version == '3.12'

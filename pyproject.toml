@@ -35,6 +35,8 @@ dev = [
     "pre-commit>=3.7",
     "pytest>=8.0",
     "pytest-cov",
+    # CI runs the tests on every CPU of the runner (pytest -n logical).
+    "pytest-xdist>=3.5",
     # Fails a pull request whose changed Python lines are less than 80 percent covered (CONTRIBUTING.md, Tests).
     "diff-cover>=9",
     "ruff==0.17.3",
