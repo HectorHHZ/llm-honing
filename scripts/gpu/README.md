@@ -13,12 +13,13 @@ merges. Only branches of this repository run, never forks, since the runner exec
 
 ## The runner
 
-Any machine with three free GPUs can be one. It polls for `gpu-queued` pull requests, and for each:
+Any machine with three free GPUs can be one, and with four the check is faster: the gpu tests run on the fourth
+while the tank direction edit runs on the other three. It polls for `gpu-queued` pull requests, and for each:
 
 1. checks that the latest `/gpu` comment's author has write access and the head is a branch of this repository,
 2. moves the label to `gpu-running` and sets the status to running,
 3. downloads the head commit as a tarball (no credentials on the GPU machine), then runs
-   `scripts/gpu/setup.sh <env-dir>`, sources `<env-dir>/env.sh` and runs `scripts/gpu/check.sh <out-dir> <gpu> <gpu> <gpu>`,
+   `scripts/gpu/setup.sh <env-dir>`, sources `<env-dir>/env.sh` and runs `scripts/gpu/check.sh <out-dir> <gpu>...`,
 4. sets the status to success or failure, comments `summary.md`, and removes the label.
 
 `check.sh` first probes its GPUs (`health.py`, which builds `probe/gpu_probe.cu` with nvcc). It exits 3 when one
@@ -34,7 +35,7 @@ A pull request older than these scripts runs `main`'s copy of them. Today the ru
 ```bash
 scripts/gpu/setup.sh ~/honing-gpu
 source ~/honing-gpu/env.sh
-scripts/gpu/check.sh runs/gpu-check 0 1 2
+scripts/gpu/check.sh runs/gpu-check 0 1 2 3    # or 0 1 2, one step after the other
 ```
 
 When the runner is down, an admin who ran this on the pull request's head commit
