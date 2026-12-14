@@ -126,9 +126,17 @@ def cli_tarballs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
 
 
 @pytest.fixture
-def no_containers_left() -> Iterator[None]:
+def no_containers_left(tmp_path: Path) -> Iterator[None]:
     yield
-    left = docker("ps", "--all", "--filter", "name=honing-episode-", "--format", "{{.Names}}").stdout.split()
+    # Only this test's containers, found by its episodes' sandbox prefixes: pytest-xdist runs other tests' episodes
+    # at the same time. CI checks that no sandbox at all is left once the whole file has run.
+    records = tmp_path.glob(f"episodes/*/{files.EPISODE_FILE}")
+    prefixes = [json.loads(record.read_text())["sandbox"]["name_prefix"] for record in records]
+    left = [
+        name
+        for prefix in prefixes
+        for name in docker("ps", "--all", "--filter", f"name={prefix}", "--format", "{{.Names}}").stdout.split()
+    ]
     for name in left:
         docker("rm", "--force", name, check=False)
     assert left == [], f"containers left behind: {left}"

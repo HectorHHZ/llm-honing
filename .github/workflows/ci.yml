@@ -308,7 +308,7 @@ jobs:
           HONING_REQUIRE_DOCKER: "1"
           HONING_REQUIRE_SLIME_AGENT: "1"
         run: |
-          HONING_SLIME_AGENT_ENV="$RUNNER_TEMP/slime-agent" python -m pytest -m "not gpu" -rs tests/test_slime_agent_worker.py
+          HONING_SLIME_AGENT_ENV="$RUNNER_TEMP/slime-agent" python -m pytest -m "not gpu" -n logical -rs tests/test_slime_agent_worker.py
           test -z "$(docker ps --all --quiet --filter label=honing.sandbox=1)"
 
   ra2-integration:
