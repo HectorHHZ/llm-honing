@@ -21,6 +21,12 @@ Any machine with three free GPUs can be one. It polls for `gpu-queued` pull requ
    `scripts/gpu/setup.sh <env-dir>`, sources `<env-dir>/env.sh` and runs `scripts/gpu/check.sh <out-dir> <gpu> <gpu> <gpu>`,
 4. sets the status to success or failure, comments `summary.md`, and removes the label.
 
+`check.sh` first probes its GPUs (`health.py`, which builds `probe/gpu_probe.cu` with nvcc). It exits 3 when one
+is bad: an NVLink down or retraining under load, uncorrectable ECC errors, a pending row remap, an unfinished fabric
+registration, or no peer access between GPUs whose links are up. That is the machine's fault, so the runner retries
+the check on other GPUs and keeps the bad ones out for a day. Each probe's report is `health/health.json` in the
+check's output.
+
 A pull request older than these scripts runs `main`'s copy of them. Today the runner is Xuan's, on Orchard H100s.
 
 ## By hand
