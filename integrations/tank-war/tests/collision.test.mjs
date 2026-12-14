@@ -2,7 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as physics from "../web/game/engine.js";
 import { buildPlans } from "../web/game/planner.js";
-import { TANK_RADIUS, circleTouchesWall } from "../web/shared/collision.js";
+import {
+    TANK_RADIUS,
+    circleTouchesWall,
+    nearWall,
+    wallGrid,
+} from "../web/shared/collision.js";
 
 for (const [name, engine, Game] of [["tank-war", physics, physics.Game]]) {
     test(`${name}: a long frame cannot carry a tank through a thin wall`, () => {
@@ -88,4 +93,42 @@ test("both model contexts disclose the full tank radius used by their forecasts"
     const g = new physics.Game();
     assert.match(physics.buildObservation(g, 0).state, /tank radius 22/);
     assert.match(buildPlans(g, 0).state, /tank radius 22/);
+});
+test("the wall grid gives every answer the full scan gives", () => {
+    // Random points, and points exactly one radius from an edge or a corner, where a wrong cell range would miss.
+    for (let seed = 1; seed <= 40; seed++) {
+        const walls = physics.makeMaze(seed).walls,
+            grid = wallGrid(walls),
+            random = physics.rng(seed),
+            points = [
+                [NaN, 1],
+                [Infinity, 1],
+                [-Infinity, 1],
+                [1, NaN],
+            ];
+        for (let i = 0; i < 400; i++)
+            points.push([random() * 1000 - 50, random() * 730 - 50]);
+        for (const w of walls)
+            for (const r of [3, 22])
+                points.push(
+                    [w.x - r, w.y],
+                    [w.x + w.w + r, w.y + w.h],
+                    [w.x + w.w / 2, w.y - r],
+                    [w.x - r * Math.SQRT1_2, w.y - r * Math.SQRT1_2],
+                );
+        for (const [x, y] of points)
+            for (const r of [3, 4, 22])
+                for (const touches of [circleTouchesWall, physics.circleWall])
+                    assert.equal(
+                        nearWall(grid, x, y, r, touches),
+                        walls.some((w) => touches(x, y, r, w)),
+                        `seed ${seed} (${x}, ${y}) radius ${r} ${touches.name}`,
+                    );
+    }
+});
+test("the wall grid is rebuilt when walls are added", () => {
+    const walls = [];
+    assert.equal(nearWall(wallGrid(walls), 5, 5, 3, circleTouchesWall), false);
+    walls.push({ x: 0, y: 0, w: 10, h: 10 });
+    assert.equal(nearWall(wallGrid(walls), 5, 5, 3, circleTouchesWall), true);
 });
