@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import {
     playMatch,
     loadHarness,
@@ -14,6 +14,7 @@ import {
     CONTROLLER_PATH,
     QUESTIONS_PATH,
     OUTPUTS,
+    SOURCES,
 } from "../scripts/match.mjs";
 import { DEFAULT_QUESTIONS } from "../model-bridge.mjs";
 
@@ -479,4 +480,25 @@ test("--reef-tags must be an object of Honing's tags to non-empty strings", () =
         ['{"episode": 1}', /non-empty string/],
     ])
         assert.throws(() => parseTags(text), message);
+});
+
+test("a match's manifest hashes every file the match loads, and only those", async () => {
+    // Followed from scripts/match.mjs through every relative import, so a new import cannot leave the manifest.
+    const root = new URL("../", import.meta.url);
+    const loaded = new Set();
+    const visit = async (path) => {
+        if (loaded.has(path)) return;
+        loaded.add(path);
+        const text = await readFile(new URL(path, root), "utf8");
+        const imports = text.matchAll(
+            /(?:\bfrom|\bimport\s*\(?)\s*["'](\.{1,2}\/[^"']+)["']/g,
+        );
+        for (const [, specifier] of imports) {
+            await visit(
+                posix.normalize(posix.join(posix.dirname(path), specifier)),
+            );
+        }
+    };
+    await visit("scripts/match.mjs");
+    assert.deepEqual([...loaded].sort(), [...SOURCES].sort());
 });

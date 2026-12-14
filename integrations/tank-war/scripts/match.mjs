@@ -266,21 +266,28 @@ function sampler(seed) {
     };
 }
 
+// Every file a match loads, hashed into its manifest, so a round names the exact code that played it.
+// tests/match.test.mjs checks this against the imports of this file.
+export const SOURCES = [
+    "web/game/engine.js",
+    "web/game/planner.js",
+    "web/game/adapter.js",
+    "web/game/strategies.js",
+    "web/game/teacher.js",
+    "web/game/snapshot.js",
+    "web/game/context.js",
+    "web/shared/collision.js",
+    "web/shared/model-client.js",
+    "web/shared/seat-config.js",
+    "model-bridge.mjs",
+    "scripts/match.mjs",
+    "scripts/controller-faults.mjs",
+];
+
 async function sources() {
-    const files = [
-        "web/game/engine.js",
-        "web/game/planner.js",
-        "web/game/adapter.js",
-        "web/game/strategies.js",
-        "web/game/teacher.js",
-        "web/game/snapshot.js",
-        "model-bridge.mjs",
-        "scripts/match.mjs",
-        "scripts/controller-faults.mjs",
-    ];
     return Object.fromEntries(
         await Promise.all(
-            files.map(async (f) => [
+            SOURCES.map(async (f) => [
                 f,
                 sha256(await readFile(new URL(f, ROOT))),
             ]),
