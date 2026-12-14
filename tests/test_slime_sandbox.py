@@ -710,7 +710,7 @@ def test_removal_finishes_through_repeated_cancellation(fake_docker: Callable[[d
         task = asyncio.ensure_future(body())
         await entered.wait()
         task.cancel()
-        await asyncio.sleep(0.5)  # the removal is under way
+        assert await _wait_until(lambda: bool(_calls(cli, "rm")), 30)  # the removal is under way
         task.cancel()
         await asyncio.sleep(0.3)
         task.cancel()
@@ -779,7 +779,8 @@ def test_a_cancel_during_create_waits_for_it_then_removes(fake_docker: Callable[
 
     async def scenario() -> None:
         task = asyncio.ensure_future(sandbox.__aenter__())
-        await asyncio.sleep(0.5)  # creation is under way
+        # Creation is under way. A fixed sleep could end before docker image inspect does on a loaded machine.
+        assert await _wait_until(lambda: bool(_calls(cli, "create")), 30)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
