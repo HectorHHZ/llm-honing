@@ -1,0 +1,873 @@
+{
+ "format": 1,
+ "host": "gpu-node",
+ "driver": "580.159.03",
+ "nvml": "13.580.159.03",
+ "cuda_runtime": 13000,
+ "bytes": 67108864,
+ "iters": 4,
+ "process": {
+  "cpus": [
+   0,
+   1,
+   2,
+   3,
+   104,
+   105,
+   106,
+   107
+  ],
+  "numa_nodes": [
+   0
+  ]
+ },
+ "gpus": [
+  {
+   "gpu": 0,
+   "nvml_index": 2,
+   "name": "NVIDIA H100 80GB HBM3",
+   "uuid": "GPU-00000000-0000-0000-0000-000000000000",
+   "pci": "0000:0b:00.0",
+   "numa": 0,
+   "numa_local": true,
+   "temperature_c": 33,
+   "power_w": 118.18,
+   "clock_event_reasons": [],
+   "ecc": {
+    "volatile_corrected": 0,
+    "volatile_uncorrected": 0
+   },
+   "remapped_rows": {
+    "correctable": 0,
+    "uncorrectable": 0,
+    "pending": false,
+    "failure": false
+   },
+   "pcie": {
+    "gen": 4,
+    "width": 16,
+    "max_gen": 4,
+    "max_width": 16
+   },
+   "fabric": {
+    "state": "completed",
+    "status": "success",
+    "clique_id": 0,
+    "health_mask": 0
+   },
+   "nvlink": {
+    "active": 18,
+    "present": 18,
+    "links": [
+     {
+      "link": 0,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 427
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 1,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 367
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 2,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 331
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 3,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 424
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 4,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 451
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 5,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 345
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 6,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 408
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 7,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 473
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 8,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 465
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 9,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 413
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 10,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 317
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 11,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 379
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 12,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 402
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 13,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 321
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 14,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 306
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 15,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 502
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 16,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 463
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 17,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 481
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     }
+    ]
+   },
+   "pcie_replay": 0,
+   "pcie_replay_new": 0
+  },
+  {
+   "gpu": 1,
+   "nvml_index": 5,
+   "name": "NVIDIA H100 80GB HBM3",
+   "uuid": "GPU-00000000-0000-0000-0000-000000000001",
+   "pci": "0000:85:00.0",
+   "numa": 1,
+   "numa_local": false,
+   "temperature_c": 31,
+   "power_w": 120.193,
+   "clock_event_reasons": [],
+   "ecc": {
+    "volatile_corrected": 0,
+    "volatile_uncorrected": 0
+   },
+   "remapped_rows": {
+    "correctable": 0,
+    "uncorrectable": 0,
+    "pending": false,
+    "failure": false
+   },
+   "pcie": {
+    "gen": 4,
+    "width": 16,
+    "max_gen": 4,
+    "max_width": 16
+   },
+   "fabric": {
+    "state": "completed",
+    "status": "success",
+    "clique_id": 0,
+    "health_mask": 0
+   },
+   "nvlink": {
+    "active": 18,
+    "present": 18,
+    "links": [
+     {
+      "link": 0,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 356
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 1,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 447
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 2,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 324
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 3,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 358
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 4,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 350
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 5,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 491
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 6,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 391
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 7,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 437
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 8,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 441
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 9,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 447
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 10,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 475
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 11,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 360
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 12,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 331
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 13,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 314
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 14,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 347
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 15,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 476
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 16,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 307
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     },
+     {
+      "link": 17,
+      "active": true,
+      "version": 6,
+      "speed_mbps": 26562,
+      "far_end": "switch",
+      "far_pci": "ffffffff:ff:ff.0",
+      "errors": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 474
+      },
+      "errors_new": {
+       "replay": 0,
+       "recovery": 0,
+       "crc_flit": 0,
+       "crc_data": 0
+      }
+     }
+    ]
+   },
+   "pcie_replay": 0,
+   "pcie_replay_new": 0
+  }
+ ],
+ "host_copies": [
+  {
+   "gpu": 0,
+   "h2d_gbps": 27.683,
+   "d2h_gbps": 28.573
+  },
+  {
+   "gpu": 1,
+   "h2d_gbps": 27.655,
+   "d2h_gbps": 28.533
+  }
+ ],
+ "pairs": [
+  {
+   "src": 0,
+   "dst": 1,
+   "peer": true,
+   "gbps": 387.966,
+   "bidir_gbps": 760.458,
+   "read_latency_us": 0.851
+  },
+  {
+   "src": 1,
+   "dst": 0,
+   "peer": true,
+   "gbps": 387.733,
+   "bidir_gbps": 763.26,
+   "read_latency_us": 0.85
+  }
+ ],
+ "ring": [
+  {
+   "src": 0,
+   "dst": 1,
+   "gbps": 383.129
+  },
+  {
+   "src": 1,
+   "dst": 0,
+   "gbps": 382.762
+  }
+ ],
+ "seconds": 1.251
+}

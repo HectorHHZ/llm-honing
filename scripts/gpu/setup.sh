@@ -38,5 +38,6 @@ cat > "$env_dir/env.sh" <<ENV
 export PATH="$env_dir/node/bin:$env_dir/venv/bin:\$PATH"
 export HF_HOME="$env_dir/hf" HF_HUB_OFFLINE=1
 export HONING_NANOJEV_SOURCE="$env_dir/nanojev"
+export HONING_GPU_CACHE="$env_dir/cache"
 ENV
 echo "ready: source $env_dir/env.sh"
