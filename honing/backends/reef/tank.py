@@ -2,7 +2,8 @@
 
 A run directory holds ``decisions.jsonl``, ``manifest.json`` and
 ``result.json``. Its records are one decision record per row and the
-episode's report, scored as ``TankGrader`` scores a round. Writing them to a
+episode's report, scored as ``TankGrader`` scores a round, naming the files
+the round left (:func:`~honing.backends.reef.artifacts.run_artifacts`). Writing them to a
 JSON-lines file lets ``reef-client``'s resumable importer send them.
 """
 
@@ -13,6 +14,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from honing.backends.reef.artifacts import run_artifacts
 from honing.backends.reef.records import EpisodeReport, RecordedDecision
 from honing.backends.tank.grader import DRAW, LOSS, WIN, feedback_text
 from honing.core import ContractError
@@ -33,6 +35,7 @@ def run_records(run: Path, tags: Mapping[str, str]) -> list[dict[str, Any]]:
         score=score,
         feedback=feedback_text(result, seat, score),
         task=tags.get("task"),
+        artifacts=run_artifacts(run),
     )
     return [*(RecordedDecision.from_row(row, tags).to_record() for row in rows), report.to_record()]
 

@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from honing.backends.reef import EpisodeReport, RecordedDecision, batches, decisions_from_job
+from honing.backends.reef import EpisodeReport, RecordedDecision, batches, decide_reply, decisions_from_job
 from honing.backends.tank.decisions import decisions_from_log
 from honing.core import DecisionSample
 
@@ -164,12 +164,26 @@ SAMPLED = {
 }
 
 
+def replied(row: dict[str, Any]) -> dict[str, Any]:
+    """``row`` with what its reply said the model was given, as a match writes rows since #259."""
+    state = row["contextParts"]["essential"][0]
+    audit = {key: {"inputTokens": 1, "stateTruncated": False} for key in row["questions"]}
+    return {**row, "reply": decide_reply({"stateText": state, "trimmed": [], "tokenAudit": audit})}
+
+
 def push_episode(
-    reef: Reef, log: Path, episode_tags: dict[str, str], report: dict[str, Any] | None = None, *, version: int = 2
+    reef: Reef,
+    log: Path,
+    episode_tags: dict[str, str],
+    report: dict[str, Any] | None = None,
+    *,
+    version: int = 2,
+    with_reply: bool = False,
 ) -> None:
     """Send one fixture round's records and its report, as a rollout's. A version 1 report is one written before
-    reports held actions (#259)."""
+    reports held actions (#259). With ``with_reply`` the records are version 2, keeping their reply."""
     rows = [{**json.loads(line), "action": SAMPLED} for line in log.read_text().splitlines() if line.strip()]
+    rows = [replied(row) for row in rows] if with_reply else rows
     records = [RecordedDecision.from_row(row, episode_tags).to_record() for row in rows]
     for batch in batches(records):
         reef.call("POST", "/reef/records/batch", {"records": batch})
@@ -194,8 +208,9 @@ def samples_of(job: dict[str, Any]) -> list[DecisionSample]:
 def test_episodes_reach_the_spool_once_and_reef_publishes_nothing(reef: Reef) -> None:
     reef.call("POST", "/reef/scenarios", {"name": SCENARIO}, scenario=False)
     # The second round's report is a version 1 report: it still trains, but its decisions are not behavior samples.
+    # The first round's records keep their reply (version 2), the second's are version 1.
     for index, log in enumerate(FIXTURES):
-        push_episode(reef, log, tags(log), version=1 if index else 2)
+        push_episode(reef, log, tags(log), version=1 if index else 2, with_reply=not index)
 
     # One job at a time: the second waits until Honing consumes or skips the first. A skip marker finishes the job
     # as the consumed marker does, so a job a move finds nothing to train on blocks nothing (#259).
@@ -210,6 +225,9 @@ def test_episodes_reach_the_spool_once_and_reef_publishes_nothing(reef: Reef) ->
     for index, log in enumerate(FIXTURES):
         job = by_episode[log.parent.name]
         assert job["samples"][0]["trajectory"]["extra"]["honing"]["version"] == (1 if index else 2)
+        steps = job["samples"][0]["trajectory"]["steps"]
+        assert {step["extra"]["honing"]["version"] for step in steps} == {1 if index else 2}
+        assert all(("reply" in step["extra"]["honing"]) == (not index) for step in steps)
         assert samples_of(job) == decisions_from_log(
             log.parent,
             reward=score(log),
@@ -319,3 +337,6 @@ def test_runs_imported_with_reef_client_train_as_decisions_from_log(reef: Reef, 
             )
         ]
     wait(lambda: set(reef.jobs().values()) == {"finished"}, 60, "consumed jobs did not finish")
+    # An imported run's report names the files its round left (version 3), and Reef takes it as any other.
+    reports = [job["samples"][0]["trajectory"]["extra"]["honing"] for job in reef.spooled()]
+    assert {report["version"] for report in reports} == {3}
