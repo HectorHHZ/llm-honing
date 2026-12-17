@@ -4,8 +4,8 @@ It is run as ``python -m tests.fakes.slime_agent_worker EPISODE_DIR``, as the ru
 runs the real worker. It reads ``episode.json`` with the real worker's reader
 (``agent_episode.read_episode``), so a runner that writes something the worker cannot read fails
 here too. It copies ``workspace/`` to ``workspace_out/``, adds ``agent.txt``, and
-writes ``result.json``; it also records the environment it saw and its argv in
-``fake_env.json``.
+writes ``result.json``. It records its environment, argv and working directory in
+``fake_env.json``. For enroot it also records the first four bytes of the image.
 
 ``$FAKE_AGENT_WORKER`` is a JSON object that changes what it does:
 
@@ -63,8 +63,12 @@ def _enroot_state(directory: Path, sandbox_id: str, knobs: dict[str, object]) ->
 def main(argv: list[str]) -> int:
     directory = Path(argv[0])
     knobs = json.loads(os.environ.get("FAKE_AGENT_WORKER", "{}"))
-    (directory / "fake_env.json").write_text(json.dumps({"env": dict(os.environ), "argv": sys.argv}))
     episode = worker.read_episode(directory / worker.EPISODE_FILE)
+    seen = {"env": dict(os.environ), "argv": sys.argv, "cwd": os.getcwd()}
+    if episode.runtime == worker.RUNTIME_ENROOT:
+        with Path(episode.image).open("rb") as image:
+            seen["image_header"] = image.read(4).decode("ascii")
+    (directory / "fake_env.json").write_text(json.dumps(seen))
     if knobs.get("ignore_term"):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     restricted = episode.network == worker.NETWORK_RESTRICTED

@@ -217,7 +217,12 @@ def test_the_worker_gets_an_absolute_enroot_image_path(tmp_path: Path, monkeypat
     settings = AgentEpisodeSettings(image=image.name, runtime="enroot")
     runner = make_runner(tmp_path, settings=settings, environ=_tools(tmp_path, "enroot", "nsenter"))
     assert run(runner).exit_code == 0
-    episode = files.read_episode(episode_dir(tmp_path) / files.EPISODE_FILE)
+    directory = episode_dir(tmp_path)
+    seen = json.loads((directory / "fake_env.json").read_text())
+    assert Path(seen["cwd"]) == directory.resolve()
+    assert Path(seen["cwd"]) != Path.cwd()
+    assert seen["image_header"] == "hsqs"
+    episode = files.read_episode(directory / files.EPISODE_FILE)
     assert episode.image == str(image.resolve())
 
 
