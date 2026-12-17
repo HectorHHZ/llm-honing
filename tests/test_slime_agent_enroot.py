@@ -210,8 +210,21 @@ def test_an_enroot_episode_runs_without_asking_docker(tmp_path: Path, docker_log
 
 
 @pytest.mark.functional
-def test_a_missing_enroot_image_raises_before_any_episode(tmp_path: Path) -> None:
-    settings = AgentEpisodeSettings(image=str(tmp_path / "absent.sqsh"), runtime="enroot")
+def test_the_worker_gets_an_absolute_enroot_image_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    image = tmp_path / "claude.sqsh"
+    image.write_bytes(b"hsqs")
+    settings = AgentEpisodeSettings(image=image.name, runtime="enroot")
+    runner = make_runner(tmp_path, settings=settings, environ=_tools(tmp_path, "enroot", "nsenter"))
+    assert run(runner).exit_code == 0
+    episode = files.read_episode(episode_dir(tmp_path) / files.EPISODE_FILE)
+    assert episode.image == str(image.resolve())
+
+
+@pytest.mark.functional
+def test_a_missing_enroot_image_raises_before_any_episode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = AgentEpisodeSettings(image="absent.sqsh", runtime="enroot")
     runner = make_runner(tmp_path, settings=settings, environ=_tools(tmp_path, "enroot", "nsenter"))
     with pytest.raises(AgentWorkerError, match=r"absent\.sqsh is not a file"):
         run(runner)
