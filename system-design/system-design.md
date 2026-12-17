@@ -343,7 +343,11 @@ task and the same grader serves the gate, a method's own minibatches, and traini
 rollouts. An `EpisodeRecord` is an outcome plus its grade, and `run_graded` is the one
 place that pairs them. A task suite is a JSON Lines manifest (`honing/harness/tasks.py`)
 whose lines name a workspace, a grader command, and a split; `CommandGrader` runs that
-command over a copy of the episode's workspace and reads its score and feedback. An
+command over a copy of the episode's workspace and reads its score and feedback. The copy
+is a temporary directory on the host by default; with `DockerGrading`
+(`honing/backends/docker/grading.py`) it is a fresh container with no network, and the
+grader starts the agent's code behind `HONING_AGENT_EXEC`, as a user who can reach neither
+the grader's files nor its processes. An
 outcome's `failure` says there is nothing a grader can judge, for a reason that is the
 agent's or its harness's; `run_graded` records it with score 0 and that reason as feedback,
 without calling the grader.

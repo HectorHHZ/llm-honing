@@ -28,6 +28,12 @@ there). With ``bypassPermissions`` the agent can reach any local service, an SSH
 to an SGLang engine for one, whose ``/update_weights_from_disk`` and ``/abort_request``
 take no key in 0.5.21 when it starts without one. Restricting egress is #152, limiting
 disk is #164.
+
+Grading (:mod:`~honing.backends.docker.grading`) uses the same container with the
+options an agent's does not need: ``network="none"``, a read-only root filesystem,
+size-capped tmpfs mounts (:class:`Tmpfs`), and its own capabilities.
+:meth:`LocalContainerSandbox.exec_argv` runs an argv rather than a shell command,
+keeps only the end of its output, and reports a command that could not start.
 """
 
 from __future__ import annotations
@@ -82,6 +88,57 @@ _WRAPPER = ("sh", "-c", 'printf "%s\\n" "$0" >&2 && exec "$@"', _STARTED)
 _CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WRITE_SCRIPT = 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"'
+_EXTRACT_SCRIPT = 'mkdir -p -- "$1" && exec tar -x -f - -C "$1" --no-same-owner'
+# ``exec_argv`` starts its argv through this script, which finds the executable as ``exec``
+# would and, when ``exec`` would refuse it, writes the path it tried (the first file found on
+# PATH, or the name as given) to the status file named by ``$0`` and exits 127, instead of
+# starting it. Refused: no such file, not an executable regular file, a ``#!`` line whose
+# interpreter is not one, and a file that is neither a script nor an ELF program (``exec``'s
+# ENOEXEC, which ``sh`` would otherwise run as a shell script). The status goes to a file and
+# not to stderr because the command shares stderr with whatever it starts, the agent's code
+# included, which could print the same line. The line it prints on stderr, ``_NOT_RUNNABLE``,
+# a tab and the path, is for people reading the output and is never parsed.
+_NOT_RUNNABLE = "honing-sandbox-not-runnable"
+_NOT_RUNNABLE_CODE = 127
+# Prints the status file and removes it; exits ``_NO_STATUS_CODE`` when there is none.
+_NO_STATUS_CODE = 3
+_READ_STATUS_SCRIPT = '[ -e "$1" ] || exit 3; cat -- "$1" && rm -f -- "$1"'
+_RESOLVE_SCRIPT = """name=$1
+case $name in
+*/*) found=$name ;;
+*)
+  found= first=
+  set -f
+  IFS=:
+  for dir in $PATH; do
+    candidate=${dir:-.}/$name
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then found=$candidate; break; fi
+    if [ -z "$first" ] && { [ -e "$candidate" ] || [ -L "$candidate" ]; }; then first=$candidate; fi
+  done
+  unset IFS
+  set +f
+  [ -n "$found" ] || found=$first ;;
+esac
+runnable=
+if [ -n "$found" ] && [ -f "$found" ] && [ -x "$found" ]; then
+  if [ "$(head -c 2 -- "$found")" = "#!" ]; then
+    IFS= read -r line < "$found"
+    rest=${line#??}
+    rest=${rest#"${rest%%[! 	]*}"}
+    interpreter=${rest%%[ 	]*}
+    if [ -n "$interpreter" ] && [ -f "$interpreter" ] && [ -x "$interpreter" ]; then runnable=1; fi
+  elif [ "$(head -c 4 -- "$found")" = "$(printf '\\177ELF')" ]; then
+    runnable=1
+  fi
+fi
+if [ -n "$runnable" ]; then exec "$@"; fi
+printf '%s' "${found:-$name}" > "$0"
+printf '%s\\t%s\\n' honing-sandbox-not-runnable "${found:-$name}" >&2
+exit 127
+"""
+# How much of the start of stderr ``exec_argv`` keeps besides its end: enough for the
+# CLI's own warnings and the wrapper's line.
+_STDERR_HEAD_BYTES = 4096
 
 
 class SandboxError(RuntimeError):
@@ -110,16 +167,92 @@ class ContainerLimits:
             raise ValueError(f"limits must be positive, memory at least 6 MiB: {self}")
 
 
+@dataclass(frozen=True)
+class Tmpfs:
+    """A tmpfs mount: its path in the container, its size cap, and its mode.
+
+    Its pages count against the container's memory limit, so a sandbox refuses
+    mounts whose sizes add up to the limit or more.
+    """
+
+    path: str
+    size_bytes: int
+    mode: int = 0o755
+
+    def __post_init__(self) -> None:
+        if not self.path.startswith("/") or "," in self.path or ":" in self.path:
+            raise ValueError(f"a tmpfs path must be absolute, without ',' or ':': {self.path!r}")
+        if self.size_bytes <= 0 or not 0 <= self.mode <= 0o7777:
+            raise ValueError(f"a tmpfs needs a positive size and a mode in 0..0o7777: {self}")
+
+    def argument(self) -> str:
+        """``--tmpfs``'s value. Docker mounts a tmpfs ``noexec`` unless told ``exec``."""
+        return f"{self.path}:rw,exec,nosuid,nodev,size={self.size_bytes},mode={self.mode:04o}"
+
+
+@dataclass(frozen=True)
+class ArgvResult:
+    """What :meth:`LocalContainerSandbox.exec_argv` ran.
+
+    ``not_runnable`` is the path the command could not start from (``exec_argv``'s
+    script found no executable file there and said so in its status file); the
+    command then never ran, and ``exit_code`` is 127.
+    """
+
+    exit_code: int
+    stdout: str
+    stderr: str
+    timed_out: bool = False
+    not_runnable: str | None = None
+
+
+class _Kept:
+    """The first ``head_bytes`` and the last ``tail_bytes`` of a stream, however long it runs."""
+
+    def __init__(self, head_bytes: int, tail_bytes: int) -> None:
+        self.head_bytes, self.tail_bytes = head_bytes, tail_bytes
+        self.head, self.tail = bytearray(), bytearray()
+
+    def add(self, chunk: bytes) -> None:
+        room = self.head_bytes - len(self.head)
+        if room > 0:
+            self.head += chunk[:room]
+            chunk = chunk[room:]
+        self.tail += chunk
+        if len(self.tail) > self.tail_bytes:
+            del self.tail[: len(self.tail) - self.tail_bytes]
+
+    def value(self) -> bytes:
+        return bytes(self.head + self.tail)
+
+
+async def _keep(stream: asyncio.StreamReader | None, kept: _Kept) -> None:
+    if stream is not None:
+        while chunk := await stream.read(65536):
+            kept.add(chunk)
+
+
 async def _run(
-    argv: Sequence[str], *, stdin: bytes | Path | None = None, timeout_seconds: float
+    argv: Sequence[str],
+    *,
+    stdin: bytes | Path | None = None,
+    timeout_seconds: float,
+    max_output_bytes: int | None = None,
 ) -> tuple[int, bytes, bytes] | None:
     """Run a docker CLI command on the host. ``None`` means it ran past ``timeout_seconds`` and was killed.
+
+    With ``max_output_bytes``, only the last that many bytes of stdout are kept, and
+    of stderr its first ``_STDERR_HEAD_BYTES`` (where the markers are) and its last
+    ``max_output_bytes``, so a command that prints without end cannot fill the
+    host's memory; it takes no ``stdin`` then.
 
     The client is killed and reaped on every way out, cancellation included, so no
     transport is left to a closed loop. Killing the client does not stop what it
     started in a container: the caller's in-container ``timeout`` and the container's
     removal do.
     """
+    if max_output_bytes is not None and stdin is not None:
+        raise ValueError("a run that keeps only the end of its output takes no stdin")
     with contextlib.ExitStack() as files:
         source: int | IO[bytes] = asyncio.subprocess.DEVNULL
         if isinstance(stdin, Path):
@@ -134,7 +267,13 @@ async def _run(
         )
         data = stdin if isinstance(stdin, bytes) else None
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(data), timeout_seconds)
+            if max_output_bytes is None:
+                stdout, stderr = await asyncio.wait_for(process.communicate(data), timeout_seconds)
+            else:
+                out, err = _Kept(0, max_output_bytes), _Kept(_STDERR_HEAD_BYTES, max_output_bytes)
+                reading = asyncio.gather(_keep(process.stdout, out), _keep(process.stderr, err), process.wait())
+                await asyncio.wait_for(reading, timeout_seconds)
+                stdout, stderr = out.value(), err.value()
         except asyncio.TimeoutError:
             await _kill(process)
             return None
@@ -173,8 +312,8 @@ async def _kill(process: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(process.wait(), _REAP_SECONDS)
 
 
-def _without_started(err: str) -> str | None:
-    """``err`` without the wrapper's line, or ``None`` if it has none and the command never ran.
+def _split_started(err: str) -> tuple[str, str] | None:
+    """``err`` before and after the wrapper's line, or ``None`` if it has none and the command never ran.
 
     The first line equal to ``_STARTED`` is the wrapper's, wherever it falls: the CLI may
     print a warning of its own before the container's output, and the command, which
@@ -186,8 +325,14 @@ def _without_started(err: str) -> str | None:
         if found < 0:
             return None
         if found == 0 or err[found - 1] == "\n":
-            return err[:found] + err[found + len(_STARTED_LINE) :]
+            return err[:found], err[found + len(_STARTED_LINE) :]
         start = found + 1
+
+
+def _without_started(err: str) -> str | None:
+    """``err`` without the wrapper's line, or ``None`` if it has none and the command never ran."""
+    parts = _split_started(err)
+    return None if parts is None else parts[0] + parts[1]
 
 
 def _decode(data: bytes) -> str:
@@ -245,11 +390,22 @@ class LocalContainerSandbox:
         docker: str = "docker",
         name_prefix: str = "honing-sandbox",
         pull_missing: bool = True,
+        read_only_root: bool = False,
+        tmpfs: Sequence[Tmpfs] = (),
+        capabilities: Sequence[str] = _CAPABILITIES,
     ) -> None:
         if lifetime_seconds <= 0:
             raise ValueError(f"lifetime_seconds must be positive, not {lifetime_seconds}")
         self.image = image
         self.limits = limits if limits is not None else ContainerLimits()
+        if sum(mount.size_bytes for mount in tmpfs) >= self.limits.memory_bytes:
+            # tmpfs pages are charged to the container's memory, so the mounts could fill it.
+            raise ValueError(f"the tmpfs mounts add up to the memory limit or more: {tmpfs}, {self.limits}")
+        if len({mount.path for mount in tmpfs}) != len(tmpfs):
+            raise ValueError(f"two tmpfs mounts share a path: {tmpfs}")
+        self.read_only_root = read_only_root
+        self.tmpfs = tuple(tmpfs)
+        self.capabilities = tuple(capabilities)
         self.network = network
         self.host_alias = host_alias
         self.host_address = host_address
@@ -284,13 +440,15 @@ class LocalContainerSandbox:
             str(limits.pids),
             "--network",
             self.network,
-            "--add-host",
-            f"{self.host_alias}:{self.host_address}",
+            # A container with no network has no host to reach.
+            *(() if self.network == "none" else ("--add-host", f"{self.host_alias}:{self.host_address}")),
+            *(("--read-only",) if self.read_only_root else ()),
+            *(argument for mount in self.tmpfs for argument in ("--tmpfs", mount.argument())),
             "--security-opt",
             "no-new-privileges",
             "--cap-drop",
             "ALL",
-            *(argument for capability in _CAPABILITIES for argument in ("--cap-add", capability)),
+            *(argument for capability in self.capabilities for argument in ("--cap-add", capability)),
             self.image,
             "sleep",
             str(self.lifetime_seconds),
@@ -389,8 +547,36 @@ class LocalContainerSandbox:
         env: dict[str, str] | None,
         stdin: bytes | Path | None,
         timeout_seconds: float,
+        workdir: str | None = None,
+        max_output_bytes: int | None = None,
     ) -> tuple[int, str, str] | None:
         """``docker exec`` ``argv`` as ``user``. ``None`` means the client ran past ``timeout_seconds``."""
+        result = await self._exec_split(
+            argv,
+            user=user,
+            env=env,
+            stdin=stdin,
+            timeout_seconds=timeout_seconds,
+            workdir=workdir,
+            max_output_bytes=max_output_bytes,
+        )
+        if result is None:
+            return None
+        code, out, (before, after) = result
+        return code, out, before + after
+
+    async def _exec_split(
+        self,
+        argv: Sequence[str],
+        *,
+        user: str,
+        env: dict[str, str] | None,
+        stdin: bytes | Path | None,
+        timeout_seconds: float,
+        workdir: str | None,
+        max_output_bytes: int | None,
+    ) -> tuple[int, str, tuple[str, str]] | None:
+        """``_exec``, with stderr split at the wrapper's line: what the CLI printed before it, and the command's."""
         env_path = _env_file(env) if env else None
         try:
             command = [self.docker, "exec", "--user", user]
@@ -398,8 +584,13 @@ class LocalContainerSandbox:
                 command.append("--interactive")
             if env_path is not None:
                 command += ["--env-file", env_path]
+            if workdir is not None:
+                command += ["--workdir", workdir]
             result = await _run(
-                [*command, self.sandbox_id, *_WRAPPER, *argv], stdin=stdin, timeout_seconds=timeout_seconds
+                [*command, self.sandbox_id, *_WRAPPER, *argv],
+                stdin=stdin,
+                timeout_seconds=timeout_seconds,
+                max_output_bytes=max_output_bytes,
             )
         finally:
             if env_path is not None:
@@ -408,10 +599,10 @@ class LocalContainerSandbox:
             return None
         code, stdout, stderr = result
         out, err = _decode(stdout), _decode(stderr)
-        command_err = _without_started(err)
-        if command_err is None:
+        parts = _split_started(err)
+        if parts is None:
             raise SandboxError(f"docker exec failed in {self.sandbox_id} (exit={code}): {(err or out)[-1000:]}")
-        return code, out, command_err
+        return code, out, parts
 
     async def exec(
         self,
@@ -437,6 +628,90 @@ class LocalContainerSandbox:
         if check and code != 0:
             raise RuntimeError(f"docker exec failed (exit={code}): {cmd[:120]}\n{err[:400]}")
         return code, out, err
+
+    async def exec_argv(
+        self,
+        argv: Sequence[str],
+        *,
+        env: dict[str, str],
+        timeout_seconds: float,
+        max_output_bytes: int,
+        workdir: str,
+        status_path: str,
+        user: str = "root",
+    ) -> ArgvResult:
+        """Run ``argv`` as ``user`` in ``workdir``, not through a shell, keeping the end of its output.
+
+        Each stream keeps its last ``max_output_bytes`` (stderr its start too). The
+        limit is enforced in the container as :meth:`exec` enforces it, but a
+        command past it is reported (``timed_out``) rather than raised. When ``argv[0]``
+        names no file the command could start from, it is reported (``not_runnable``)
+        and nothing runs. :class:`SandboxError` means Docker could not run it.
+
+        ``status_path`` is a file in the container, not yet there, where the start
+        script records a command it refused. Nothing the command starts may be able to
+        create it: put it in a directory only ``user`` can write, and give each call
+        its own. It is read, and removed, only when the command exits 127.
+        """
+        if timeout_seconds <= 0 or not argv:
+            raise ValueError(f"exec_argv needs a command and a positive timeout, not {argv!r}, {timeout_seconds}")
+        limit = repr(float(timeout_seconds))
+        wrapped = ["timeout", "--kill-after", str(_KILL_AFTER_SECONDS), limit, "sh", "-c", _RESOLVE_SCRIPT]
+        started = time.monotonic()
+        result = await self._exec_split(
+            [*wrapped, status_path, *argv],
+            user=user,
+            env=env,
+            stdin=None,
+            timeout_seconds=timeout_seconds + _KILL_AFTER_SECONDS + _CLIENT_GRACE_SECONDS,
+            workdir=workdir,
+            max_output_bytes=max_output_bytes,
+        )
+        if result is None:
+            return ArgvResult(exit_code=-1, stdout="", stderr="", timed_out=True)
+        code, out, (before, after) = result
+        path = await self._refused(status_path, user) if code == _NOT_RUNNABLE_CODE else None
+        if path is not None:
+            return ArgvResult(exit_code=code, stdout=out, stderr=before + after, not_runnable=path)
+        # A command can exit 124 by itself; one that did so before its limit was not stopped.
+        timed_out = code in _TIMED_OUT_CODES and time.monotonic() - started >= timeout_seconds
+        return ArgvResult(exit_code=code, stdout=out, stderr=before + after, timed_out=timed_out)
+
+    async def _refused(self, status_path: str, user: str) -> str | None:
+        """The path ``_RESOLVE_SCRIPT`` wrote to ``status_path``, removing the file, or ``None`` if it wrote none."""
+        result = await self._exec(
+            ["sh", "-c", _READ_STATUS_SCRIPT, "sh", status_path],
+            user=user,
+            env=None,
+            stdin=None,
+            timeout_seconds=_FILE_SECONDS,
+        )
+        if result is None:
+            raise SandboxError(f"reading {status_path} did not finish in {_FILE_SECONDS:.0f}s")
+        code, out, err = result
+        if code == _NO_STATUS_CODE:
+            return None
+        if code != 0:
+            raise SandboxError(f"cannot read {status_path} as {user} (exit={code}): {err[-500:]}")
+        return out
+
+    async def extract(self, archive: Path, directory: str) -> None:
+        """Unpack the tar file ``archive`` from the host into ``directory``, as root, creating it.
+
+        The files keep the archive's modes and belong to root. Like
+        :meth:`write_file`, nothing is mounted.
+        """
+        result = await self._exec(
+            ["sh", "-c", _EXTRACT_SCRIPT, "sh", directory],
+            user="root",
+            env=None,
+            stdin=archive,
+            timeout_seconds=_FILE_SECONDS,
+        )
+        if result is None:
+            raise SandboxTimeoutError(f"unpacking into {directory} did not finish in {_FILE_SECONDS:.0f}s")
+        if result[0] != 0:
+            raise SandboxError(f"cannot unpack into {directory} (exit={result[0]}): {result[2][-500:]}")
 
     async def write_file(self, sandbox_path: str, content: str | bytes | Path, *, user: str = "root") -> None:
         """Write ``content`` to ``sandbox_path`` as ``user``, creating its directory.

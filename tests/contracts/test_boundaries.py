@@ -268,7 +268,19 @@ def test_retired_terms_stay_out_of_code_and_the_specification(repo_root: Path) -
 
 # Integration directories and backend packages that serve every environment rather than being one.
 # One set for both, so a shared name such as reef stays shared when it gains a backend package.
-SHARED = {"_shared", "agent_gateway", "djev", "jev", "llm_gateway", "openhands", "pi", "reef", "sglang", "slime"}
+SHARED = {
+    "_shared",
+    "agent_gateway",
+    "djev",
+    "docker",
+    "jev",
+    "llm_gateway",
+    "openhands",
+    "pi",
+    "reef",
+    "sglang",
+    "slime",
+}
 
 
 def environment_names(repo_root: Path) -> re.Pattern[str]:

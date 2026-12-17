@@ -50,6 +50,7 @@ FINAL_OUTPUT_ENV = "HONING_FINAL_OUTPUT_FILE"
 METADATA_ENV = "HONING_TASK_METADATA"
 TASK_ID_ENV = "HONING_TASK_ID"
 WORKSPACE_ENV = "HONING_WORKSPACE"
+AGENT_EXEC_ENV = "HONING_AGENT_EXEC"
 
 # The exit code a shell reports for a command it cannot find.
 _NOT_RUNNABLE = 127
@@ -107,9 +108,16 @@ class CommandSandbox(Protocol):
 
     The part of slime's ``Sandbox`` a grader needs, declared here because only
     ``honing/backends`` may import slime. The sandbox supplies ``PATH``, ``HOME``,
-    the locale, and ``HONING_WORKSPACE`` (the workspace as the command sees it); the
-    caller's ``env`` is added to those and nothing else is inherited, so the host's
-    secrets stay out of the grader.
+    the locale, ``HONING_WORKSPACE`` (the workspace as the command sees it), and
+    ``HONING_AGENT_EXEC``; the caller's ``env`` is added to those and nothing else is
+    inherited, so the host's secrets stay out of the grader.
+
+    ``HONING_AGENT_EXEC`` is a command prefix, as shell words, that a grader puts in
+    front of any command that runs the agent's code: ``$HONING_AGENT_EXEC python3 ...``,
+    or ``shlex.split`` from Python. A sandbox that isolates the agent's code from the
+    grader makes it run that code as another user (``setpriv ...`` in
+    :mod:`honing.backends.docker.grading`); one that does not, such as
+    :class:`LocalWorkspace`, supplies it empty.
     """
 
     async def add_grader_files(self, source: Path) -> str:
@@ -232,12 +240,13 @@ class LocalWorkspace:
     """A grading sandbox on this machine: a temporary copy of the workspace and a subprocess.
 
     It does not prevent reward hacking: do not optimize against a grader run in it
-    (GEPA, RL) until #16 lands. It keeps grading from changing the agent's files,
-    but neither the command nor the agent's code it runs is isolated from the
-    machine. Both run as the current user with this machine's ``PATH`` and can read
-    any file that user can, the suite's hidden cases included (through a parent
-    process's working directory, for one). It is for graders checked in with the
-    suite. Open one with :func:`local_workspace`.
+    (GEPA, RL); grade in a container instead (:mod:`honing.backends.docker.grading`).
+    It keeps grading from changing the agent's files, but neither the command nor
+    the agent's code it runs is isolated from the machine. Both run as the current
+    user with this machine's ``PATH`` and can read any file that user can, the
+    suite's hidden cases included (through a parent process's working directory,
+    for one), so ``HONING_AGENT_EXEC`` is empty. It is for graders checked in with
+    the suite. Open one with :func:`local_workspace`.
     """
 
     def __init__(self, root: Path) -> None:
@@ -274,6 +283,8 @@ class LocalWorkspace:
             "TMPDIR": str(self._scratch),
             "LANG": "C.UTF-8",
             WORKSPACE_ENV: str(self.workspace),
+            # Nothing here can run the agent's code as another user.
+            AGENT_EXEC_ENV: "",
             **env,
         }
         directory = str(self.workspace) if cwd is None else cwd
@@ -375,7 +386,7 @@ def _unreadable(error: shutil.Error, workspace: Path) -> UngradableWorkspaceErro
     return UngradableWorkspaceError(f"the workspace holds files the grader may not read: {listed}")
 
 
-def _remove(root: Path) -> None:
+def remove_tree(root: Path) -> None:
     """Delete ``root`` even where the agent made a directory read-only."""
     # ``os.walk`` lists a directory before descending into it, so each one is
     # made writable and listable from its parent, before the walk reaches it.
@@ -387,9 +398,8 @@ def _remove(root: Path) -> None:
     shutil.rmtree(root, ignore_errors=True)
 
 
-@asynccontextmanager
-async def local_workspace(workspace: Path) -> AsyncGenerator[LocalWorkspace, None]:
-    """Copy ``workspace`` into a temporary directory, so grading never changes the agent's files.
+def copy_workspace(workspace: Path, destination: Path) -> None:
+    """Copy the agent's ``workspace`` to ``destination``, which must not exist, refusing what is unsafe to copy.
 
     Links are copied as links rather than followed, so a link the agent left
     pointing at ``/`` does not copy the machine. A FIFO, socket, or device file
@@ -397,31 +407,40 @@ async def local_workspace(workspace: Path) -> AsyncGenerator[LocalWorkspace, Non
     is a file or directory the grader may not read, the workspace root included;
     any other copy failure raises.
     """
+    copy = partial(_copy_regular_file, workspace)
+    try:
+        shutil.copytree(workspace, destination, symlinks=True, copy_function=copy)
+    except shutil.Error as error:
+        refusal = _unreadable(error, workspace)
+        if refusal is None:
+            raise
+        raise refusal from None
+    except PermissionError:
+        # ``copytree`` lists the root before its own error collection starts, so an
+        # unreadable root raises directly. Only that is the agent's doing.
+        if os.access(workspace, os.R_OK | os.X_OK):
+            raise
+        refusal = UngradableWorkspaceError(f"the grader may not read the workspace itself, {str(workspace)!r}")
+        raise refusal from None
+
+
+@asynccontextmanager
+async def local_workspace(workspace: Path) -> AsyncGenerator[LocalWorkspace, None]:
+    """Copy ``workspace`` into a temporary directory, so grading never changes the agent's files.
+
+    The copy is :func:`copy_workspace`'s, with its refusals.
+    """
     root = Path(tempfile.mkdtemp(prefix="honing-grade-"))
     sandbox = LocalWorkspace(root)
     try:
-        copy = partial(_copy_regular_file, workspace)
-        try:
-            await asyncio.to_thread(shutil.copytree, workspace, root / "workspace", symlinks=True, copy_function=copy)
-        except shutil.Error as error:
-            refusal = _unreadable(error, workspace)
-            if refusal is None:
-                raise
-            raise refusal from None
-        except PermissionError:
-            # ``copytree`` lists the root before its own error collection starts, so an
-            # unreadable root raises directly. Only that is the agent's doing.
-            if os.access(workspace, os.R_OK | os.X_OK):
-                raise
-            refusal = UngradableWorkspaceError(f"the grader may not read the workspace itself, {str(workspace)!r}")
-            raise refusal from None
+        await asyncio.to_thread(copy_workspace, workspace, root / "workspace")
         (root / "scratch").mkdir()
         (root / "home").mkdir()
         yield sandbox
     finally:
         for directory in sandbox.grader_directories:
-            await asyncio.to_thread(_remove, directory)
-        await asyncio.to_thread(_remove, root)
+            await asyncio.to_thread(remove_tree, directory)
+        await asyncio.to_thread(remove_tree, root)
 
 
 def _with_stderr(reason: str, stderr: str) -> str:
@@ -491,12 +510,14 @@ class CommandGrader:
     safe shape: a parent that holds the expected values and never imports the
     agent's code, and a child per case that runs it from the workspace.
 
-    A grader that runs the agent's code should first load its hidden data and
-    remove it from disk: that code runs as the same user, so it can search the
-    disk for anything left there, this grader's own directory included. What
-    stays in the grader's memory is still in reach (``/proc/<pid>/mem``, or a
-    debugger where the system allows one); only a sandbox that isolates the
-    agent's code (#16) closes that.
+    A grader that runs the agent's code should start it behind
+    ``HONING_AGENT_EXEC`` and first load its hidden data and remove it from disk.
+    Under :class:`LocalWorkspace` that code runs as the same user as the grader,
+    so it can search the disk for anything left there, this grader's own
+    directory included, and read what stays in the grader's memory
+    (``/proc/<pid>/mem``, or a debugger where the system allows one). In a
+    grading container (:mod:`honing.backends.docker.grading`) the prefix runs it
+    as another user, who can read neither the grader's files nor its processes.
     """
 
     def __init__(

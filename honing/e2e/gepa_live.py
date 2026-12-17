@@ -74,7 +74,7 @@ from honing.e2e.tracking import (
     step_values,
 )
 from honing.e2e.workspace_runner import WorkspaceEpisodeRunner
-from honing.harness.graders import CommandGrader
+from honing.harness.graders import CommandGrader, SandboxOpener, local_workspace
 from honing.harness.methods.gepa import Archive, GEPAConfig, GEPAMethod, extract_text
 from honing.harness.models import ChatModelError, LiteLLMChatModel, completion_cost_usd
 from honing.harness.tasks import TaskSuite, load_task_suite
@@ -428,10 +428,27 @@ def manifest_runner(
     )
 
 
-def command_grader(context: PipelineContext, manifest: str, timeout_seconds: float = 120.0) -> RecordingGrader:
-    return RecordingGrader(
-        CommandGrader(_suite(context, manifest), timeout_seconds=timeout_seconds), _run_log(context)
-    )
+def command_grader(
+    context: PipelineContext,
+    manifest: str,
+    timeout_seconds: float = 120.0,
+    sandbox: Mapping[str, Any] | None = None,
+) -> RecordingGrader:
+    """Grades on the host, or, with ``sandbox={"docker": {...}}``, in a fresh container per grade.
+
+    The ``docker`` block holds :class:`~honing.backends.docker.grading.DockerGrading`'s
+    settings (``image`` at least); see :func:`~honing.backends.docker.grading.docker_grading`.
+    """
+    open_sandbox: SandboxOpener = local_workspace
+    if sandbox is not None:
+        if set(sandbox) != {"docker"} or not isinstance(sandbox["docker"], Mapping):
+            raise ContractError(f'sandbox must be {{"docker": {{...}}}}, got {dict(sandbox)!r}')
+        # Imported only when asked for, so the host path loads no backend.
+        from honing.backends.docker.grading import docker_grading
+
+        open_sandbox = docker_grading(sandbox["docker"])
+    grader = CommandGrader(_suite(context, manifest), open_sandbox=open_sandbox, timeout_seconds=timeout_seconds)
+    return RecordingGrader(grader, _run_log(context))
 
 
 def gepa_method(

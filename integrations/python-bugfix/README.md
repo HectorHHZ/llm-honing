@@ -50,12 +50,19 @@ loader refuses a path that leaves that directory, so the grader sits next to the
 process started in the workspace; it never imports the agent's code itself. Its last line
 of stdout is `{"score": ..., "feedback": ...}`.
 
-## Not a security boundary
+## Grading in a container
 
-The agent's code runs as the same user as the grader, so it can still reach the hidden
-cases, for example through a parent process's `/proc/<pid>/cwd`.
+On the host (the default), the agent's code runs as the same user as the grader, so it can
+still reach the hidden cases, for example through a parent process's `/proc/<pid>/cwd`.
 `tests/test_example_tasks.py` keeps that read as a strict xfail. Do not optimize against
-this suite with GEPA or RL until the sandboxes in #16 land.
+this suite with GEPA or RL on the host.
+
+`DockerGrading` (`honing/backends/docker/grading.py`) grades each episode in a fresh
+container with no network instead, and `grade.py` runs each case's child behind
+`HONING_AGENT_EXEC`, as a user who can neither write to the workspace nor reach the
+grader's files or processes. Build its image with
+`docker build -t honing-python-bugfix-grader -f integrations/python-bugfix/grader.Dockerfile integrations/python-bugfix`,
+and give the grader `"sandbox": {"docker": {"image": "honing-python-bugfix-grader"}}` in an e2e config.
 
 ## Adding a task
 
