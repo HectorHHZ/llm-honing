@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -552,3 +553,19 @@ def test_an_imported_tank_run_names_the_files_its_round_left(tmp_path: Path) -> 
         events.write("{}\n")
     with pytest.raises(ContractError, match=r"events\.jsonl changed after the round"):
         run_records(run, run_tags(run))
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node 22")
+def test_a_teacher_round_imports_with_no_model_reply(tmp_path: Path) -> None:
+    """The planner teacher is no model: its rows keep no reply, so its round imports as version 1 records."""
+    integration = Path(__file__).resolve().parents[1] / "integrations/tank-war"
+    run = tmp_path / "demo"
+    arguments = ["--teacher", "--seed=2001", "--seat=blue", "--seconds=2", f"--out={run}"]
+    subprocess.run(["node", "scripts/match.mjs", *arguments], cwd=integration, check=True, capture_output=True)
+    assert all(row["reply"] is None for row in rows(run / "decisions.jsonl"))
+    out = tmp_path / "records.jsonl"
+    assert import_tank_runs([str(run), "--out", str(out), "--split", "demonstration"]) == 0
+    payloads = [r["payload"].get("honing", {}) for r in rows(out)]
+    decisions = [p for p in payloads if p.get("format") == DECISION_FORMAT]
+    assert decisions and all(d["version"] == 1 for d in decisions)
