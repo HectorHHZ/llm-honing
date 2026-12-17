@@ -1,0 +1,1305 @@
+{
+  "experiment": "issue290-exp1-react-issac",
+  "version": 1,
+  "qualification_sha256": "fd1c93cd476904980a63fa86aff6b73a497198e46b3cbb037ead27e962071c66",
+  "reserved_task_groups_sha256": "c4e4cd84618eb2e6f255f4aea27d694240542f7d6d9df7a025705d9977052a02",
+  "checkpoints_sha256": "bde891e8e9c3bfc3c3383de6be70e725a32a6d433ae640c7d2c1367ebf39a11e",
+  "controller_source": "ce0f515cfe077b875afe11f3cd2dd0d356fa5381",
+  "warmup_groups": [
+    {
+      "id": "warmup-harness",
+      "planned_start": "harness",
+      "gate": [
+        {
+          "task": "warden",
+          "seed": 804000347,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "bbdf3ba74b4026f59362b53823bf69b06fbbe6fbb3480245ef8fa713a5403f3c",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "warden",
+          "seed": 2748860382,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "7c75f6ab7fd0e582fb02bd9690fb89127ca4977ac2e456f6ee43a56ca0140901",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ]
+    },
+    {
+      "id": "warmup-weights",
+      "planned_start": "weights",
+      "gate": [
+        {
+          "task": "warden",
+          "seed": 3154776169,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "40bafd6aa051772c9a598284c17f267b5c50635745d04d70737724d302f9c33b",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "warden",
+          "seed": 2152921158,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "460f091e76bff8ebd176039137d0bc7998fa6657a9963938f733ab95dca7567b",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "id": "one-room-1",
+      "planned_start": "harness",
+      "gate": [
+        {
+          "task": "one-room",
+          "seed": 2954543838,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "fd84f9c2bbeac11e39a6effee4483d5a523fb1cec25ac3628398383fbfee208f",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "one-room",
+          "seed": 2353787376,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "a417dea7423995ebca1a274b0d1baef0f52f5113d0146fcdae021c66e454c57a",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "one-room",
+          "seed": 2025496811,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "d33a1daff4b95e310fb3bf6ec4bd004a73475605ac5266fc40dc3c81f0af8872",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "one-room",
+          "seed": 3051956457,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "b0d5d9c84bddc28a4c68ff3dac542a4306a03a78c788251bacc1a9379189002d",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "one-room",
+        "seed": 1671769161,
+        "max_ticks": 600,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0"
+        ],
+        "reset_hash": "123d483f568786feb4eb5959df9267ee4c254e34d7b37fc76d0109c2b8ec113c",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "one-room",
+        "seed": 4017856252,
+        "max_ticks": 600,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0"
+        ],
+        "reset_hash": "1bb80d6af1a3e30aa4ee69ee029024e8e9f1148ba805cdd426b1a0e1228d1f83",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    },
+    {
+      "id": "one-room-2",
+      "planned_start": "weights",
+      "gate": [
+        {
+          "task": "one-room",
+          "seed": 996298625,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "730a11cb329ccbb161bd5340f97584442fee82f35997a7d629aa0bf1a76063cb",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "one-room",
+          "seed": 3684332019,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "a516238e0f80797afb1cabc98f3a45d990cebe268743c201585dee3341223cfe",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "one-room",
+          "seed": 2896453894,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "092cb3fa9a5b5bb3f5ec1da1ac285fcda68d2ce884e71ef141ed87f5ed8f066e",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "one-room",
+          "seed": 28818498,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "2efba4f96a922a66e23e7ff9cfb6405a52e110f8bf3ba624ef2836ea1d1094ac",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "one-room",
+        "seed": 3795759520,
+        "max_ticks": 600,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0"
+        ],
+        "reset_hash": "de29e1305bbb07e60b091ecc2b0b585f81336ecd0928e6fbe0f0f4046383a36f",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "one-room",
+        "seed": 3706902531,
+        "max_ticks": 600,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0"
+        ],
+        "reset_hash": "e5b3020f3b7e6fcff61617b14393886da5fe6c383d1582c48163e9960108ab21",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    },
+    {
+      "id": "one-room-3",
+      "planned_start": "harness",
+      "gate": [
+        {
+          "task": "one-room",
+          "seed": 1651723195,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "f16f3a3970905cbdcf51ba3da92a27b32562ec6a2e3d46a100bd2c140127c65b",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "one-room",
+          "seed": 1667644489,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "7af28c75425cb3779a990570e66f25bb56fb31d772621775a06dd70dfea39eb8",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "one-room",
+          "seed": 3787037048,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "477f4b1af2c4a8de4b0ab1d99802b045176969cb33362ed7a48d6c23ac662e58",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "one-room",
+          "seed": 3224024293,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "48b4d9581ff8b099549ef14e7c94b473dc33949e389483acb7b1fc0b9264d7f7",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "one-room",
+        "seed": 1123380513,
+        "max_ticks": 600,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0"
+        ],
+        "reset_hash": "47eba265e3c2b6a9b563b0f735acd2be3c3c4bc87dd6de34dfc4bbc3d05259d2",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "one-room",
+        "seed": 1924850226,
+        "max_ticks": 600,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0"
+        ],
+        "reset_hash": "010c8fdef9731f54164f732f676e3032703c180f9fbea95412fa1432e92e4d4a",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    },
+    {
+      "id": "one-room-4",
+      "planned_start": "weights",
+      "gate": [
+        {
+          "task": "one-room",
+          "seed": 2702591967,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "b9d619f9319a20635f63cb8add20622817aac8a1811491e7dd3f98834402d1af",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "one-room",
+          "seed": 107819457,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "7eabca611427d91b88eb485bc43b3888a1baf222c9c722f1c66c1a5570e338a6",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "one-room",
+          "seed": 1946076344,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "692c7590b7f7908b109ef2c27ea55e54995b0bf1a386ecc7f25cd973d5332022",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "one-room",
+          "seed": 198242518,
+          "max_ticks": 600,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0"
+          ],
+          "reset_hash": "51d64a23fa082b751e1e4327b9fe5c923d1790721ad651868207bb610e031df3",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "one-room",
+        "seed": 1107912630,
+        "max_ticks": 600,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0"
+        ],
+        "reset_hash": "985c6148ca935c5e96f331ae2e2cbd9a133980910886138310f88d7089ae594e",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "one-room",
+        "seed": 553435229,
+        "max_ticks": 600,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0"
+        ],
+        "reset_hash": "5a2ec30b94376de0f914e0444f058457063ea76848fd1c4154c90f2fcc447319",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    },
+    {
+      "id": "two-room-1",
+      "planned_start": "harness",
+      "gate": [
+        {
+          "task": "two-room",
+          "seed": 4118772362,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "f95f1da0a976261b656af9cc004ee3f853cf2cbc5c7b6b9f96e79c40ab2c09a1",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "two-room",
+          "seed": 1825022931,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "da6e78f8c817a6acf4ffe9406c99c8c43ee13588ba5f96537638e3dd6b5ddd2c",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "two-room",
+          "seed": 2119525888,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "7d66b05fab88a330a2b241d8f42b41f875161e0e6ff89d393a8d20d2da712c16",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "two-room",
+          "seed": 4090516016,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "1a91fddc527a9ed587af08f174338139f28efceea4e728ce53d5ee4434e9bb94",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "two-room",
+        "seed": 1368842882,
+        "max_ticks": 1200,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0",
+          "0,-1"
+        ],
+        "reset_hash": "650a1867c7615773a38f72eee8bdbd8e17cc15f79eac415752bb57e7eee65f8d",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "two-room",
+        "seed": 1197526492,
+        "max_ticks": 1200,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0",
+          "0,-1"
+        ],
+        "reset_hash": "7a9437bbc9cd8ae89becc43440ce680019048f2ac04a8b9c9bd646ea1087cf8c",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    },
+    {
+      "id": "two-room-2",
+      "planned_start": "weights",
+      "gate": [
+        {
+          "task": "two-room",
+          "seed": 1666426265,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "67001c7a907fda0cfe42035ca6be96e533bcaa4ff18e332110e5380e6743320d",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "two-room",
+          "seed": 2680844577,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "942b8f1f4087b7b56da73da90bafe0b255ac550dd772d8075aba940fc20f4572",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "two-room",
+          "seed": 1017745644,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "1ce1c1d903b31fa2434d173424cd5158a188860641c97065694781a02a30aeed",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "two-room",
+          "seed": 1133480448,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "6d8793641d7b31bbf5f39aff83b08457887c0cdde48b3646493ac1c9da64ea3a",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "two-room",
+        "seed": 1541341781,
+        "max_ticks": 1200,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0",
+          "0,1"
+        ],
+        "reset_hash": "ab29e4a2955c04555b64ad6bd28fe0ec652f4d6e3dcc19ac95ac48d8ba5ea8b9",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "two-room",
+        "seed": 4272792569,
+        "max_ticks": 1200,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0",
+          "0,-1"
+        ],
+        "reset_hash": "c877ae9de7d16343a6d3747d0ead84c389507ae570fb420746485ad9af267964",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    },
+    {
+      "id": "two-room-3",
+      "planned_start": "harness",
+      "gate": [
+        {
+          "task": "two-room",
+          "seed": 3488788114,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,1"
+          ],
+          "reset_hash": "9d14b11ebe52c0621adfff88adc026e22c3c2bc33463daf57558ebe4367c8cf9",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "two-room",
+          "seed": 4294090031,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "1b5464d1a8a3f5164f52e30c279c7dafffc78ea860f97777d4d7d7ce485369e8",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "two-room",
+          "seed": 1832895769,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "40a0a7c8b54c0a46db109b1fdd4ee7839656bb7688cf14b325f2099de5f57991",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "two-room",
+          "seed": 1337564206,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "7b0cc54abe57f3a7242808048bcf0401dfd59b8d693e9ffbd0e1eaf607e33169",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "two-room",
+        "seed": 3802247518,
+        "max_ticks": 1200,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0",
+          "0,1"
+        ],
+        "reset_hash": "bcd5bd7b6806942f9ab0a657b25cf71531fdcc0c1c16119b08cc6ca913d9d95b",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "two-room",
+        "seed": 709428295,
+        "max_ticks": 1200,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0",
+          "0,1"
+        ],
+        "reset_hash": "89de43bfae0d58063d04fbdd83e7e12bf85aa75688eb677675edc3b52929af35",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    },
+    {
+      "id": "two-room-4",
+      "planned_start": "weights",
+      "gate": [
+        {
+          "task": "two-room",
+          "seed": 3013836132,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "582db5f609c4a15541f8be19915d84161dbd94c534ea3736f9313616015a7d47",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "two-room",
+          "seed": 737286322,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,1"
+          ],
+          "reset_hash": "81a12b2ea3d56edd9866c023bea31d06f0db7c4162aaa706ac7b25f0860ce6b3",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "two-room",
+          "seed": 2523380220,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "5153e2502b7ebccdf26a4c8549054245ae9ed0a8cd1fc2495a27ae2f89199259",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "two-room",
+          "seed": 925637889,
+          "max_ticks": 1200,
+          "decision_frames": 3,
+          "targets": [
+            "-1,0",
+            "0,-1"
+          ],
+          "reset_hash": "0cd2735d8eeb4599b46e95bea928f9adc8040dcedf3eeea68aed1adb0aaf4923",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "two-room",
+        "seed": 475204639,
+        "max_ticks": 1200,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0",
+          "0,-1"
+        ],
+        "reset_hash": "ea69562bb626bd3f55430a30a6123b834b99696b1de37fe218ca3a8c69af4a78",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "two-room",
+        "seed": 4144022948,
+        "max_ticks": 1200,
+        "decision_frames": 3,
+        "targets": [
+          "-1,0",
+          "0,-1"
+        ],
+        "reset_hash": "82e8b136cf912f97d0fda49272f24b1e77b512cb9434bfd63a093dadb7a45c43",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    },
+    {
+      "id": "warden-1",
+      "planned_start": "harness",
+      "gate": [
+        {
+          "task": "warden",
+          "seed": 3330117177,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "647c9813f3165b020ae253a817a5cd91b9bcd305be9f608c8d61b939d53c8766",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "warden",
+          "seed": 1952387988,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "ef39bc2c7bf3de665bac50a2b6888556d42bf33c7018ac248d26145e854ac442",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "warden",
+          "seed": 2913269189,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "bf9e6375fd67efead291f3dd05a904e0af969af86f5c72170cf886db2297b56a",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "warden",
+          "seed": 2287467884,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "e2e8c79ecd3f6772a5330dbde59877415a9e0920f38a3c4e9b2293ae2a03c49b",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "warden",
+        "seed": 2287840898,
+        "max_ticks": 1800,
+        "decision_frames": 3,
+        "targets": [],
+        "reset_hash": "183591f0e484071d049ec75f49b1bd2f67797f72bfd1c6d537378b25837a708f",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "warden",
+        "seed": 1464678775,
+        "max_ticks": 1800,
+        "decision_frames": 3,
+        "targets": [],
+        "reset_hash": "e5dd7d00c8925172111113a2860999425617718e8fad47bb15695a3094198140",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    },
+    {
+      "id": "warden-2",
+      "planned_start": "weights",
+      "gate": [
+        {
+          "task": "warden",
+          "seed": 2279078005,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "f0e33e3eae7755b8378da590c8a99288b08ace7011306a7ca66cc0ffde4b3fa4",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "warden",
+          "seed": 1010006395,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "aa0993a30ca0c929061ce9e9d5e701e36107923b8fc459dceaa01f804b7e1b61",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "warden",
+          "seed": 751992148,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "9a747e748820b565e5401f5ad1a7d41b8e4f6d56cd0ac9eccffd18a24baa8fc2",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "warden",
+          "seed": 2249752970,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "d058c718f7a547184ed14f05755e9081ef9002d33362c3330ebfaa545f668a30",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "warden",
+        "seed": 2557036635,
+        "max_ticks": 1800,
+        "decision_frames": 3,
+        "targets": [],
+        "reset_hash": "0f5f1759d78a82de53878d6b82e345aed023145ab01cc822386c50398865ed3a",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "warden",
+        "seed": 1173648842,
+        "max_ticks": 1800,
+        "decision_frames": 3,
+        "targets": [],
+        "reset_hash": "e7f971dde650837fd80e8ccb61a953bfea676e969a91697da70819e8c4ddcaee",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    },
+    {
+      "id": "warden-3",
+      "planned_start": "harness",
+      "gate": [
+        {
+          "task": "warden",
+          "seed": 2135032229,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "9667f3be42e8add9a8e478b4ac9c2afdd896d9fac3af8580a80bfd1e45b80e12",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "warden",
+          "seed": 3648752912,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "bbb4ea07830e59dbbe0768ea52dd8608149eae1de05d59bbcf33b513b2498f8f",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "warden",
+          "seed": 683139907,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "0b1a38f4b6f77bb2f3d8327fed1bb8a5c1ce806693c7cb95b2e41b067c164e84",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "warden",
+          "seed": 808971292,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "f815c94fdbfea560d2fc784d4ae5602d5271d189f18e40ee06d426bb8943d394",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "warden",
+        "seed": 2921207124,
+        "max_ticks": 1800,
+        "decision_frames": 3,
+        "targets": [],
+        "reset_hash": "2f2f9bd03c19259623bb2d6fcd71c2386252f84619ef41099a1fe147e02d8aec",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "warden",
+        "seed": 702720224,
+        "max_ticks": 1800,
+        "decision_frames": 3,
+        "targets": [],
+        "reset_hash": "6a4835188fd3b283010cd36a6ad76964862fe2f06f21900ae3f1e47e9d53c2eb",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    },
+    {
+      "id": "warden-4",
+      "planned_start": "weights",
+      "gate": [
+        {
+          "task": "warden",
+          "seed": 4205014293,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "60d9fc9f80c32841115afe9546ab66803e8945e30c863de3ac3422eaf1fab09a",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "warden",
+          "seed": 2856164534,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "8320d7d175b5cdbe53de43aacd09f4bac83c3fd02a7235d1f096caccffc4eeaf",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "report": [
+        {
+          "task": "warden",
+          "seed": 1253363583,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "5a864109eea6b0f9350363b0e57b1b42f5ea7a7a3b0869893ac54534a116f665",
+          "initial_health": 6,
+          "initial_bombs": 1
+        },
+        {
+          "task": "warden",
+          "seed": 913965744,
+          "max_ticks": 1800,
+          "decision_frames": 3,
+          "targets": [],
+          "reset_hash": "44547d113b8adb5b6b443a55030c2a32a8cc93766b0ff6592b54fd129a2ad859",
+          "initial_health": 6,
+          "initial_bombs": 1
+        }
+      ],
+      "diagnostic": {
+        "task": "warden",
+        "seed": 603283990,
+        "max_ticks": 1800,
+        "decision_frames": 3,
+        "targets": [],
+        "reset_hash": "9a35d7151e4c01f478e7f7651c794f193a6afe37a49ed00e9aaf892f9b077064",
+        "initial_health": 6,
+        "initial_bombs": 1
+      },
+      "development": {
+        "task": "warden",
+        "seed": 4160212567,
+        "max_ticks": 1800,
+        "decision_frames": 3,
+        "targets": [],
+        "reset_hash": "89ea29c03e478755c98ed6a8cdeb8d48aa4c29f750232265c6889f25783258ee",
+        "initial_health": 6,
+        "initial_bombs": 1
+      }
+    }
+  ],
+  "scripted_feasibility": [
+    {
+      "id": "warmup-harness",
+      "split": "warmup-gate",
+      "seed": 804000347,
+      "scripted_feasible": true,
+      "tick": 1771,
+      "status": "won"
+    },
+    {
+      "id": "warmup-harness",
+      "split": "warmup-gate",
+      "seed": 2748860382,
+      "scripted_feasible": true,
+      "tick": 777,
+      "status": "won"
+    },
+    {
+      "id": "warmup-weights",
+      "split": "warmup-gate",
+      "seed": 3154776169,
+      "scripted_feasible": true,
+      "tick": 1071,
+      "status": "won"
+    },
+    {
+      "id": "warmup-weights",
+      "split": "warmup-gate",
+      "seed": 2152921158,
+      "scripted_feasible": true,
+      "tick": 932,
+      "status": "won"
+    },
+    {
+      "id": "one-room-1",
+      "split": "diagnostic",
+      "seed": 1671769161,
+      "scripted_feasible": true,
+      "tick": 312,
+      "status": "running"
+    },
+    {
+      "id": "one-room-1",
+      "split": "optimization",
+      "seed": 4017856252,
+      "scripted_feasible": true,
+      "tick": 369,
+      "status": "running"
+    },
+    {
+      "id": "one-room-2",
+      "split": "diagnostic",
+      "seed": 3795759520,
+      "scripted_feasible": true,
+      "tick": 261,
+      "status": "running"
+    },
+    {
+      "id": "one-room-2",
+      "split": "optimization",
+      "seed": 3706902531,
+      "scripted_feasible": true,
+      "tick": 243,
+      "status": "running"
+    },
+    {
+      "id": "one-room-3",
+      "split": "diagnostic",
+      "seed": 1123380513,
+      "scripted_feasible": true,
+      "tick": 291,
+      "status": "running"
+    },
+    {
+      "id": "one-room-3",
+      "split": "optimization",
+      "seed": 1924850226,
+      "scripted_feasible": true,
+      "tick": 177,
+      "status": "running"
+    },
+    {
+      "id": "one-room-4",
+      "split": "diagnostic",
+      "seed": 1107912630,
+      "scripted_feasible": true,
+      "tick": 315,
+      "status": "running"
+    },
+    {
+      "id": "one-room-4",
+      "split": "optimization",
+      "seed": 553435229,
+      "scripted_feasible": true,
+      "tick": 336,
+      "status": "running"
+    },
+    {
+      "id": "two-room-1",
+      "split": "diagnostic",
+      "seed": 2504406922,
+      "scripted_feasible": false,
+      "tick": 1200,
+      "status": "truncated"
+    },
+    {
+      "id": "two-room-1",
+      "split": "diagnostic",
+      "seed": 1368842882,
+      "scripted_feasible": true,
+      "tick": 687,
+      "status": "running"
+    },
+    {
+      "id": "two-room-1",
+      "split": "optimization",
+      "seed": 1197526492,
+      "scripted_feasible": true,
+      "tick": 690,
+      "status": "running"
+    },
+    {
+      "id": "two-room-2",
+      "split": "diagnostic",
+      "seed": 3393577869,
+      "scripted_feasible": false,
+      "tick": 858,
+      "status": "won"
+    },
+    {
+      "id": "two-room-2",
+      "split": "diagnostic",
+      "seed": 1541341781,
+      "scripted_feasible": true,
+      "tick": 549,
+      "status": "running"
+    },
+    {
+      "id": "two-room-2",
+      "split": "optimization",
+      "seed": 4272792569,
+      "scripted_feasible": true,
+      "tick": 687,
+      "status": "running"
+    },
+    {
+      "id": "two-room-3",
+      "split": "diagnostic",
+      "seed": 3802247518,
+      "scripted_feasible": true,
+      "tick": 822,
+      "status": "running"
+    },
+    {
+      "id": "two-room-3",
+      "split": "optimization",
+      "seed": 709428295,
+      "scripted_feasible": true,
+      "tick": 675,
+      "status": "running"
+    },
+    {
+      "id": "two-room-4",
+      "split": "diagnostic",
+      "seed": 475204639,
+      "scripted_feasible": true,
+      "tick": 798,
+      "status": "running"
+    },
+    {
+      "id": "two-room-4",
+      "split": "optimization",
+      "seed": 4144022948,
+      "scripted_feasible": true,
+      "tick": 588,
+      "status": "running"
+    },
+    {
+      "id": "warden-1",
+      "split": "diagnostic",
+      "seed": 1605791211,
+      "scripted_feasible": false,
+      "tick": 1800,
+      "status": "truncated"
+    },
+    {
+      "id": "warden-1",
+      "split": "diagnostic",
+      "seed": 2287840898,
+      "scripted_feasible": true,
+      "tick": 1546,
+      "status": "won"
+    },
+    {
+      "id": "warden-1",
+      "split": "optimization",
+      "seed": 1464678775,
+      "scripted_feasible": true,
+      "tick": 958,
+      "status": "won"
+    },
+    {
+      "id": "warden-2",
+      "split": "diagnostic",
+      "seed": 2738962925,
+      "scripted_feasible": false,
+      "tick": 1800,
+      "status": "truncated"
+    },
+    {
+      "id": "warden-2",
+      "split": "diagnostic",
+      "seed": 2557036635,
+      "scripted_feasible": true,
+      "tick": 1011,
+      "status": "won"
+    },
+    {
+      "id": "warden-2",
+      "split": "optimization",
+      "seed": 1173648842,
+      "scripted_feasible": true,
+      "tick": 998,
+      "status": "won"
+    },
+    {
+      "id": "warden-3",
+      "split": "diagnostic",
+      "seed": 2921207124,
+      "scripted_feasible": true,
+      "tick": 1290,
+      "status": "won"
+    },
+    {
+      "id": "warden-3",
+      "split": "optimization",
+      "seed": 702720224,
+      "scripted_feasible": true,
+      "tick": 1318,
+      "status": "won"
+    },
+    {
+      "id": "warden-4",
+      "split": "diagnostic",
+      "seed": 603283990,
+      "scripted_feasible": true,
+      "tick": 1045,
+      "status": "won"
+    },
+    {
+      "id": "warden-4",
+      "split": "optimization",
+      "seed": 4160212567,
+      "scripted_feasible": true,
+      "tick": 967,
+      "status": "won"
+    }
+  ],
+  "methods": {
+    "gepa": {
+      "reflection_model": "gpt-6.2-sol",
+      "reasoning_effort": "medium",
+      "reflection_calls": 1,
+      "development_episodes": 1,
+      "edit_scope": "move instruction"
+    },
+    "sft": {
+      "epochs": 1,
+      "lr": 5e-06,
+      "batch_size": 1,
+      "seed": 290,
+      "min_train": 4,
+      "min_validation": 4
+    }
+  },
+  "choosers": [
+    "system2",
+    "round_robin",
+    "alternation",
+    "ucb",
+    "cheapest"
+  ],
+  "budget": {
+    "unit": "wall_seconds",
+    "total_seconds": 4200,
+    "diagnosis_seconds": 360,
+    "optimization_seconds": 1200,
+    "evaluation_seconds": 2160,
+    "evaluation_episodes": 8,
+    "episode_seconds": 240,
+    "max_same_state_probes": 12,
+    "operational_retries": 1
+  },
+  "gate": {
+    "strict_improvement": true,
+    "paired_episodes": 2,
+    "reporting_episodes": 2
+  },
+  "analysis": {
+    "paired_unit": "start_group",
+    "bootstrap_draws": 10000,
+    "bootstrap_seed": 290,
+    "familywise_two_sided_alpha": 0.05,
+    "multiple_comparisons": "Bonferroni"
+  }
+}

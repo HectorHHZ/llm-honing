@@ -1,0 +1,95 @@
+{
+  "format": "honing-warmup",
+  "version": 1,
+  "game": "rea-issac",
+  "starts": [
+    "warmup-harness",
+    "warmup-weights"
+  ],
+  "pulls": [
+    {
+      "start": "warmup-harness",
+      "arm": "gepa",
+      "outcome": "nothing_found",
+      "gain": 0.0,
+      "cost": {
+        "episodes": {
+          "gate": 0,
+          "method": 1,
+          "rollout": 0,
+          "demonstration": 0
+        },
+        "gpu_seconds": 101.93677641404793,
+        "serving_gpu_seconds": 101.93677641404793,
+        "input_tokens": 32832,
+        "output_tokens": 489,
+        "api_usd": null,
+        "usd": null,
+        "wall_seconds": 117.25955096510734
+      }
+    },
+    {
+      "start": "warmup-harness",
+      "arm": "sft",
+      "outcome": "published",
+      "gain": 0.5,
+      "cost": {
+        "episodes": {
+          "gate": 2,
+          "method": 0,
+          "rollout": 0,
+          "demonstration": 0
+        },
+        "gpu_seconds": 296.3503292654641,
+        "serving_gpu_seconds": 236.67606576858088,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "api_usd": 0.0,
+        "usd": null,
+        "wall_seconds": 296.5611006547697
+      }
+    },
+    {
+      "start": "warmup-weights",
+      "arm": "gepa",
+      "outcome": "nothing_found",
+      "gain": 0.0,
+      "cost": {
+        "episodes": {
+          "gate": 0,
+          "method": 1,
+          "rollout": 0,
+          "demonstration": 0
+        },
+        "gpu_seconds": 91.49212995311245,
+        "serving_gpu_seconds": 91.49212995311245,
+        "input_tokens": 31174,
+        "output_tokens": 522,
+        "api_usd": null,
+        "usd": null,
+        "wall_seconds": 104.95070473098895
+      }
+    },
+    {
+      "start": "warmup-weights",
+      "arm": "sft",
+      "outcome": "rejected",
+      "gain": 0.0,
+      "cost": {
+        "episodes": {
+          "gate": 2,
+          "method": 0,
+          "rollout": 0,
+          "demonstration": 0
+        },
+        "gpu_seconds": 264.67623361060396,
+        "serving_gpu_seconds": 194.37476756516844,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "api_usd": 0.0,
+        "usd": null,
+        "wall_seconds": 264.91052751103416
+      }
+    }
+  ]
+}
