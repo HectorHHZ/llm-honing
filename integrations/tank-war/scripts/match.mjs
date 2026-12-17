@@ -493,7 +493,8 @@ export async function playMatch({
             },
             questions: call.questions,
             answers: call.answers,
-            reply: decideReply(call),
+            // The planner teacher is not a model: it was given no packed text and has no token audit (#305).
+            reply: teacher ? null : decideReply(call),
             chosen: Object.fromEntries(
                 Object.keys(call.questions).map((head) => [
                     head,
