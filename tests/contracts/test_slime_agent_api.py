@@ -187,9 +187,31 @@ def test_slime_writes_the_transcript_where_the_worker_reads_it(slime_agent: Path
 def test_the_harness_runs_the_cli_where_the_worker_checks_for_it(slime_agent: Path) -> None:
     source = (slime_agent / "harness" / "claude_code.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
-    for method in ("ClaudeCodeHarness.install_cli", "ClaudeCodeHarness.launch_and_wait"):
-        segment = ast.get_source_segment(source, find(tree, method))
-        assert segment is not None and worker.CLI_PATH in segment, method
+    segment = ast.get_source_segment(source, find(tree, "ClaudeCodeHarness.launch_and_wait"))
+    assert segment is not None and worker.CLI_PATH in segment
+
+
+@pytest.mark.unit
+def test_ensure_agent_user_runs_on_a_read_only_root_when_the_image_has_the_user(slime_agent: Path) -> None:
+    # The sandbox's root is read-only: useradd cannot write /etc/passwd, so slime must skip it for a user that
+    # exists, and git config --system must be what GIT_CONFIG_SYSTEM moves to the sandbox's writable mount.
+    source = (slime_agent / "sandbox.py").read_text(encoding="utf-8")
+    segment = ast.get_source_segment(source, find(ast.parse(source), "ensure_agent_user"))
+    assert segment is not None
+    assert "id agent >/dev/null 2>&1 || useradd" in segment
+    assert "git config --system" in segment
+    assert "/home/agent {workdir}" in segment and files.AGENT_HOME == "/home/agent"
+
+
+@pytest.mark.unit
+def test_slimes_done_marker_is_in_tmp_where_the_agent_can_fill_it(slime_agent: Path) -> None:
+    # Not configurable at the pin, and written by the launcher as the agent's user: a full /tmp leaves the
+    # episode waiting out its time budget (For review in #152's pull request). This pins that fact.
+    source = (slime_agent / "sandbox.py").read_text(encoding="utf-8")
+    segment = ast.get_source_segment(source, find(ast.parse(source), "exec_and_wait"))
+    assert segment is not None
+    assert 'done_file = f"/tmp/.{tag}.done"' in segment
+    assert "echo $? > {done_file}" in segment
 
 
 @pytest.mark.unit

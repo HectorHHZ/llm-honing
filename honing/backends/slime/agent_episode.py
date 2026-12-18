@@ -17,9 +17,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from honing.backends.docker.sandbox import EXEC_GRACE_SECONDS, FILE_SECONDS, ContainerLimits
+from honing.backends.docker.sandbox import EXEC_GRACE_SECONDS, FILE_SECONDS, ContainerLimits, Tmpfs
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 EPISODE_FILE = "episode.json"
 RESULT_FILE = "result.json"
 STATE_FILE = "state.json"
@@ -33,6 +33,71 @@ WORKSPACE_OUT_DIR = "workspace_out"
 # to {workdir}/.harness/trajectory.jsonl (harness/common.py:109-117 at the pin).
 WORKDIR = "/workspace"
 SLIME_META_DIR = ".harness"
+
+# The sandbox's network: ``restricted`` reaches only the adapter, through an egress proxy
+# (honing.backends.docker.egress); ``open`` is Docker's default bridge with the host at the
+# adapter alias, the internet included, and is for debugging only.
+NETWORK_RESTRICTED = "restricted"
+NETWORK_OPEN = "open"
+NETWORKS = (NETWORK_RESTRICTED, NETWORK_OPEN)
+
+# The sandbox's root filesystem is read-only, so these size-capped tmpfs mounts are everything
+# that can be written: the working directory, /tmp (slime's launchers and done markers), the
+# agent's home (the CLI's config and caches), and a root-owned directory for git's system
+# config, which slime's ensure_agent_user writes (sandbox.py:390-399 at the pin). The image
+# must already have the agent user: ensure_agent_user runs useradd only when ``id agent``
+# fails, and useradd cannot write /etc/passwd on a read-only root.
+AGENT_HOME = "/home/agent"
+RUN_DIR = "/run/honing"
+RUN_DIR_BYTES = 2**20
+RUN_DIR_INODES = 64
+GIT_CONFIG_SYSTEM = f"{RUN_DIR}/gitconfig"
+# tmpfs pages are charged to the container's memory, so the mounts plus room for the agent's
+# processes (this much by default) must fit under the memory limit.
+PROCESS_HEADROOM_BYTES = 2**30
+
+
+def agent_tmpfs(
+    workspace_bytes: int,
+    tmp_bytes: int,
+    home_bytes: int,
+    inodes: tuple[int, int, int],
+) -> tuple[Tmpfs, ...]:
+    """The sandbox's writable mounts, with these sizes and, in the same order, these file caps."""
+    workspace_inodes, tmp_inodes, home_inodes = inodes
+    return (
+        Tmpfs(WORKDIR, workspace_bytes, 0o755, workspace_inodes),
+        Tmpfs("/tmp", tmp_bytes, 0o1777, tmp_inodes),
+        Tmpfs(AGENT_HOME, home_bytes, 0o755, home_inodes),
+        Tmpfs(RUN_DIR, RUN_DIR_BYTES, 0o755, RUN_DIR_INODES),
+    )
+
+
+def inodes_problem(workspace_inodes: int, tmp_inodes: int, home_inodes: int) -> str | None:
+    """Why these file caps cannot be used, or ``None`` when they can."""
+    caps = {"workspace_inodes": workspace_inodes, "tmp_inodes": tmp_inodes, "home_inodes": home_inodes}
+    for name, cap in caps.items():
+        if cap <= 0:
+            return f"{name} must be positive, not {cap}"
+    return None
+
+
+def disk_problem(
+    workspace_bytes: int, tmp_bytes: int, home_bytes: int, headroom_bytes: int, memory_bytes: int
+) -> str | None:
+    """Why these sizes and ``headroom_bytes`` for processes do not fit the memory limit, or ``None`` when they do."""
+    sizes = {"workspace_bytes": workspace_bytes, "tmp_bytes": tmp_bytes, "home_bytes": home_bytes}
+    for name, size in {**sizes, "process_headroom_bytes": headroom_bytes}.items():
+        if size <= 0:
+            return f"{name} must be positive, not {size}"
+    mounts = sum(sizes.values()) + RUN_DIR_BYTES
+    if mounts + headroom_bytes > memory_bytes:
+        return (
+            f"the sandbox's tmpfs mounts ({mounts} bytes) plus {headroom_bytes} bytes for its processes"
+            f" do not fit under its memory limit of {memory_bytes} bytes"
+        )
+    return None
+
 
 STATUS_COMPLETED = "completed"
 STATUS_TIME_BUDGET_EXCEEDED = "time_budget_exceeded"
@@ -108,11 +173,18 @@ class Episode:
     copy_out_max_bytes: int
     limits: ContainerLimits
     network: str
-    host_alias: str
+    adapter_alias: str
+    proxy_image: str
+    workspace_bytes: int
+    tmp_bytes: int
+    home_bytes: int
+    process_headroom_bytes: int
+    workspace_inodes: int
+    tmp_inodes: int
+    home_inodes: int
     lifetime_seconds: int
     name_prefix: str
     placement: tuple[PlacedFile, ...]
-    install_cli: bool = True
     cli_extra_args: str = ""
     adapter_bind_host: str | None = None
     tool_parser: str | None = None
@@ -190,11 +262,18 @@ def read_episode(path: Path) -> Episode:
         copy_out_max_bytes=_field(agent, "copy_out_max_bytes", int),
         limits=limits,
         network=_field(sandbox, "network", str),
-        host_alias=_field(sandbox, "host_alias", str),
+        adapter_alias=_field(sandbox, "adapter_alias", str),
+        proxy_image=_field(sandbox, "proxy_image", str),
+        workspace_bytes=_field(sandbox, "workspace_bytes", int),
+        tmp_bytes=_field(sandbox, "tmp_bytes", int),
+        home_bytes=_field(sandbox, "home_bytes", int),
+        process_headroom_bytes=_field(sandbox, "process_headroom_bytes", int),
+        workspace_inodes=_field(sandbox, "workspace_inodes", int),
+        tmp_inodes=_field(sandbox, "tmp_inodes", int),
+        home_inodes=_field(sandbox, "home_inodes", int),
         lifetime_seconds=_field(sandbox, "lifetime_seconds", int),
         name_prefix=_field(sandbox, "name_prefix", str),
         placement=tuple(placed),
-        install_cli=_field(cli, "install", bool),
         cli_extra_args=_field(cli, "extra_args", str, optional=True) or "",
         adapter_bind_host=_field(adapter, "bind_host", str, optional=True),
         tool_parser=_field(adapter, "tool_parser", str, optional=True),
@@ -210,4 +289,19 @@ def read_episode(path: Path) -> Episode:
             raise EpisodeFileError(f"episode.json {name} must be positive")
     if episode.max_new_tokens is not None and episode.max_new_tokens <= 0:
         raise EpisodeFileError("episode.json max_new_tokens must be positive or null")
+    _check_sandbox(episode)
     return episode
+
+
+def _check_sandbox(episode: Episode) -> None:
+    if episode.network not in NETWORKS:
+        raise EpisodeFileError(f"episode.json network must be one of {NETWORKS}, not {episode.network!r}")
+    sizes = (episode.workspace_bytes, episode.tmp_bytes, episode.home_bytes, episode.process_headroom_bytes)
+    problem = disk_problem(*sizes, episode.limits.memory_bytes) or inodes_problem(*episode_inodes(episode))
+    if problem is not None:
+        raise EpisodeFileError(problem)
+
+
+def episode_inodes(episode: Episode) -> tuple[int, int, int]:
+    """The episode's file caps: working directory, /tmp, the agent's home."""
+    return episode.workspace_inodes, episode.tmp_inodes, episode.home_inodes

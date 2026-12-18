@@ -44,7 +44,13 @@ def main(argv: list[str]) -> int:
     episode = worker.read_episode(directory / worker.EPISODE_FILE)
     if knobs.get("ignore_term"):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    (directory / worker.STATE_FILE).write_text(json.dumps({"sandbox_id": f"{episode.name_prefix}-fake"}))
+    restricted = episode.network == worker.NETWORK_RESTRICTED
+    state = {
+        "sandbox_id": f"{episode.name_prefix}-fake",
+        "proxy_id": f"{episode.name_prefix}-fake-proxy" if restricted else None,
+        "network": f"{episode.name_prefix}-fake-net" if restricted else None,
+    }
+    (directory / worker.STATE_FILE).write_text(json.dumps(state))
     if knobs.get("child"):
         # It ignores SIGTERM, so only the runner's SIGKILL of the whole group stops it.
         child = subprocess.Popen(["sh", "-c", "trap '' TERM; exec sleep 600"])

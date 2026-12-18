@@ -3,7 +3,8 @@
 Each call appends its arguments and pid to ``$FAKE_DOCKER_LOG`` (one JSON line) and, for
 ``exec --env-file``, the file's text and mode as the CLI saw them. ``$FAKE_DOCKER``
 is a JSON object keyed by subcommand (``run``, ``exec``, ``rm``) whose values set
-``seconds`` to sleep, then ``stdout``, ``stderr`` and ``exit``. A ``done`` line is
+``seconds`` to sleep, then ``stdout``, ``stderr`` and ``exit``; with ``when_arg`` it applies only
+to a call that has that argument. A ``done`` line is
 logged once the sleep is over, so a test can tell a finished call from a killed one.
 
 An ``exec`` stands for one whose command ran: before ``stderr`` it prints what the
@@ -33,6 +34,8 @@ def main() -> int:
     with open(log, "a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry) + "\n")
     behaviour = json.loads(os.environ.get("FAKE_DOCKER", "{}")).get(command, {})
+    if "when_arg" in behaviour and behaviour["when_arg"] not in argv:
+        behaviour = {}
     time.sleep(behaviour.get("seconds", 0))
     with open(log, "a", encoding="utf-8") as handle:
         handle.write(json.dumps({"done": command}) + "\n")
