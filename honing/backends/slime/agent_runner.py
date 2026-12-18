@@ -458,9 +458,13 @@ class SlimeEpisodeRunner:
         self._suite = suite
         self._endpoints = endpoints
         self._environment = environment
-        # The worker starts in its episode directory. Resolve both paths in the caller's directory.
+        # The worker starts in its episode directory. Cleanup runs in the caller's directory.
         if settings.runtime == files.RUNTIME_ENROOT:
-            settings = replace(settings, image=str(Path(settings.image).resolve()))
+            settings = replace(
+                settings,
+                image=str(Path(settings.image).resolve()),
+                enroot_runtime_dir=str(Path(settings.enroot_runtime_dir).absolute()),
+            )
         self._settings = settings
         self._episodes = episodes.resolve()
         self._passthrough = tuple(passthrough)

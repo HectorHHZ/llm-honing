@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -224,6 +225,42 @@ def test_the_worker_gets_an_absolute_enroot_image_path(tmp_path: Path, monkeypat
     assert seen["image_header"] == "hsqs"
     episode = files.read_episode(directory / files.EPISODE_FILE)
     assert episode.image == str(image.resolve())
+
+
+@pytest.mark.unit
+def test_the_runner_removes_the_enroot_directory_from_outside_the_worker_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Keep the absolute path short enough for the egress socket on macOS too.
+    monkeypatch.chdir("/")
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="") as root:
+        runtime = Path(root) / "rt"
+        settings = _settings(tmp_path, enroot_runtime_dir=str(runtime.relative_to("/")))
+        runner = make_runner(tmp_path, settings=settings)
+        runner._proc = tmp_path / "empty-proc"
+        directory = _prepared(runner, tmp_path)
+        with monkeypatch.context() as worker_cwd:
+            worker_cwd.chdir(directory)
+            episode = files.read_episode(directory / files.EPISODE_FILE)
+            _, sandbox = worker._containers(directory, episode, worker._empty_result(), 43210)
+            assert isinstance(sandbox, EnrootSandbox)
+            created = sandbox.directory.absolute()
+            created.mkdir(parents=True)
+
+        state = json.loads((directory / files.STATE_FILE).read_text())
+        asyncio.run(runner._remove_enroot(state))
+        assert not created.exists()
+        assert created.parent == runtime
+
+
+@pytest.mark.unit
+def test_the_absolute_enroot_runtime_directory_must_fit_the_socket_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ContractError, match=r"enroot_runtime_dir is too long.*longer than 100 bytes") as error:
+        make_runner(tmp_path, settings=_settings(tmp_path, enroot_runtime_dir="rt"))
+    assert str(Path.cwd() / "rt") in str(error.value)
 
 
 @pytest.mark.functional
