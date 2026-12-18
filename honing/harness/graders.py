@@ -108,6 +108,7 @@ class CommandResult:
     stdout: str
     stderr: str
     timed_out: bool = False
+    stop_reason: str | None = None
 
 
 @runtime_checkable
@@ -414,6 +415,7 @@ async def run_command(
         stdout=bytes(stdout).decode("utf-8", errors="replace"),
         stderr=error_text,
         timed_out=timed_out,
+        stop_reason=reason,
     )
 
 
@@ -526,6 +528,9 @@ def grade_from_result(result: CommandResult, timeout_seconds: float) -> Grade:
     """Turn a grader command's result into a grade. Anything that is not a valid grade scores 0."""
     if result.timed_out:
         return Grade(score=0.0, feedback=f"the grader timed out after {timeout_seconds:g} s")
+    # The command can exit successfully while the watchdog is checking disk usage.
+    if result.stop_reason is not None:
+        return Grade(score=0.0, feedback=result.stop_reason)
     if result.exit_code != 0:
         return Grade(score=0.0, feedback=_with_stderr(f"the grader exited {result.exit_code}", result.stderr))
     # Only "\n" ends a line: ``str.splitlines`` also splits on characters such as

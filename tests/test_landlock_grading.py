@@ -30,7 +30,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pytest
 
@@ -49,7 +49,7 @@ from honing.backends.landlock.grading import (
 from honing.core import ContractError, EpisodeOutcome, Grade, Task
 from honing.e2e.components import PipelineContext
 from honing.e2e.gepa_live import command_grader
-from honing.harness.graders import CommandGrader, CommandSandbox, GraderStartError
+from honing.harness.graders import CommandGrader, CommandSandbox, GraderStartError, grade_from_result, run_command
 from honing.harness.tasks import load_task_suite
 from tests.conftest import REPO_ROOT, require
 from tests.fakes.tasks import task_line, write_manifest
@@ -284,6 +284,47 @@ def test_disk_usage_counts_a_file_once_and_looks_into_directories_made_unreadabl
     allocated, inodes = disk_usage(tmp_path)
     assert inodes == 3
     assert allocated >= 200_000
+
+
+@pytest.mark.functional
+def test_a_grader_that_exits_successfully_during_the_disk_check_scores_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "one").touch()
+    (tmp_path / "two").touch()
+    watchdog = LandlockWorkspace(tmp_path, LandlockGrading(disk_inodes=1))._watchdog()
+    start = asyncio.create_subprocess_exec
+    process: asyncio.subprocess.Process
+
+    async def start_with_pipe(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        nonlocal process
+        kwargs["stdin"] = asyncio.subprocess.PIPE
+        process = await start(*args, **kwargs)
+        return process
+
+    async def check() -> str | None:
+        reason = await watchdog()
+        # The child waits for EOF. Hold the check open until the runner can see its exit code.
+        assert process.stdin is not None
+        process.stdin.close()
+        assert await process.wait() == 0
+        return reason
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start_with_pipe)
+    command = """import sys; sys.stdin.read(); print('{"score": 1.0, "feedback": "passed"}')"""
+    result = asyncio.run(
+        run_command(
+            [sys.executable, "-c", command],
+            env={},
+            cwd=str(tmp_path),
+            timeout_seconds=10,
+            max_output_bytes=1024,
+            check=check,
+        )
+    )
+    grade = grade_from_result(result, 10)
+    assert grade.score == 0.0
+    assert grade.feedback is not None and "it made 2 files, over its 1" in grade.feedback
 
 
 @pytest.mark.unit
