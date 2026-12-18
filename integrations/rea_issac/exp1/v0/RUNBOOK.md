@@ -1,10 +1,20 @@
 # Reproduce REA-Issac Exp 1
 
-The version descriptor is `issue290-delivery-2026-12-12`. The complete bundle is held locally during review. The archive layout and checksums below identify the exact data for the eventual release. The repository keeps the frozen inputs, protocol, and scorer.
+## Verify the shared release
 
-## Recompute the formal result offline
+Download the entire [v0 release](https://huggingface.co/datasets/honinglab/exp1-data/tree/c2f5a6bc30cad7eb551ad1796d287ce525723229/rea-issac/exp1/v0) with a Hugging Face account that has Honing Lab access. From the downloaded `v0` directory, run the verifier with Python 3.12 or newer.
 
-Run from this directory with Python 3.10 or newer. Set `bundle` to the local or downloaded delivery directory.
+```bash
+python3 verify.py
+```
+
+The verifier checks the file hashes, recomputes `formal-report.json` from the archived evidence and checks the final SFT pair. The [release README](https://huggingface.co/datasets/honinglab/exp1-data/blob/c2f5a6bc30cad7eb551ad1796d287ce525723229/rea-issac/exp1/v0/README.md) describes the files. The formal result covers eight of twelve starts. The extended runs have separate reports.
+
+## Recompute the formal result from the full archive
+
+The team keeps the full logs and binary checkpoints in `issue290-delivery-2026-12-12`. The commands below use that archive. The shared release replaces machine-specific paths in the reports, so its checksums differ. See `release-provenance.json` in the shared release for both sets of report hashes.
+
+Run from this repository's `integrations/rea_issac/exp1/v0` directory with Python 3.10 or newer. Set `bundle` to the root of the full archive.
 
 ```bash
 bundle=/path/to/issue290-delivery-2026-12-12
@@ -37,7 +47,7 @@ python3 "$bundle/serve-kev.py" --work-dir "$work" --kev-source "$work/kev" \
 
 The first invocation checks the source hashes and both the adapter and pointer-head weights of the clean checkpoint. Changing `--arm` to `weights` selects the fixed trained start. The batch runner used `formal-prep/run-formal.sh` under a verified UCSD GPU lease. Its source and exact invocation are archived, along with the follow-up dispatchers and the local reflection relay.
 
-## Archive receipt
+## Full archive checksums
 
 | Archive | Evidence and SHA-256 |
 | --- | --- |
@@ -51,4 +61,4 @@ The first invocation checks the source hashes and both the adapter and pointer-h
 
 Archive paths are relative to the experiment root. Formal records are under `formal-prep/comparison-20261210T211646Z-Z7f3eT/`. Follow-up records are under `formal-prep/supplement-20261212T000055Z-oafrqzgx/` and `formal-prep/final-episode-20261212T120309Z-7e22u72i/`. If a GPU preemption arrived before the attempt receipt, a resumed command could reuse that attempt number. The retained raw interruption directories and scheduler logs cover such interruptions. The formal scorer charges costs for written receipts.
 
-The issue handoff links this directory and the versioned release from [#290](https://github.com/HectorHHZ/llm-honing/issues/290) and reports the REA-Issac result and its limitations in [#180](https://github.com/HectorHHZ/llm-honing/issues/180).
+The [delivery in #290](https://github.com/HectorHHZ/llm-honing/issues/290#issuecomment-7654088956) links the formal and follow-up reports. The [summary in #180](https://github.com/HectorHHZ/llm-honing/issues/180#issuecomment-7835710870) explains which starts counted toward the comparison and what the result supports.
