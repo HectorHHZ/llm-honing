@@ -2,26 +2,47 @@
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from honing.backends.reef import (
+    EPISODE_FORMAT,
+    EPISODE_VERSION,
     MAX_BATCH_RECORDS,
+    SPLITS,
+    TRAINING_SPLITS,
+    DecisionAction,
     EpisodeReport,
+    Override,
     RecordedDecision,
     batches,
     decision_record_id,
     episode_report_id,
     tag_headers,
 )
+from honing.backends.reef.tank import run_tags
 from honing.backends.tank.decisions import decisions_from_log
 from honing.core import ContractError
 
 FIXTURES = sorted((Path(__file__).parent / "fixtures" / "decision_traces").glob("*/decisions.jsonl"))
 TAGS = {"episode": "s3114-a", "task": "tank-3114", "release": "r1", "harness": "h1", "policy": "c0ffee"}
+
+
+def import_tank_runs(argv: list[str]) -> int:
+    """``scripts/reef/import_tank_runs.py``'s ``main``."""
+    path = Path(__file__).resolve().parents[1] / "scripts/reef/import_tank_runs.py"
+    spec = importlib.util.spec_from_file_location("import_tank_runs", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    result: int = module.main(argv)
+    return result
 
 
 def rows(log: Path) -> list[dict[str, Any]]:
@@ -100,12 +121,38 @@ def test_a_report_reads_back_whole() -> None:
         ({"task": "t"}, "episode tag"),
         ({"episode": "ep", "seat": "blue"}, "unknown tags"),
         ({"episode": "ep", "task": " t"}, "task tag"),
+        ({"episode": "ep", "split": "validation"}, "split tag 'validation' is not one of"),
     ],
 )
 @pytest.mark.unit
 def test_tags_are_refused(tags: dict[str, str], message: str) -> None:
     with pytest.raises(ContractError, match=message):
         RecordedDecision.from_row(rows(FIXTURES[0])[0], tags)
+
+
+@pytest.mark.unit
+def test_a_record_carries_what_its_episode_was_played_for() -> None:
+    for split in SPLITS:
+        decision = RecordedDecision.from_row(rows(FIXTURES[0])[0], {"episode": "ep", "split": split})
+        assert RecordedDecision.from_payload(decision.payload()).tags["split"] == split
+    assert set(TRAINING_SPLITS) == {"train", "demonstration"} < set(SPLITS)
+
+
+@pytest.mark.unit
+def test_an_import_takes_the_split_the_run_was_played_as_and_refuses_another(tmp_path: Path) -> None:
+    run = tmp_path / "tank-val-s2001-red--h--p--abc"
+    shutil.copytree(FIXTURES[0].parent, run)
+    manifest = json.loads((run / "manifest.json").read_text())
+    assert run_tags(run) == {"episode": run.name, "task": "tank-val-s2001-red"}
+    assert run_tags(run, split="demonstration")["split"] == "demonstration"
+
+    (run / "manifest.json").write_text(json.dumps({**manifest, "reef_tags": {"episode": "e", "split": "val"}}))
+    assert run_tags(run)["split"] == "val"
+    assert run_tags(run, split="val")["split"] == "val"
+    with pytest.raises(ContractError, match="was played as split val, not demonstration"):
+        run_tags(run, split="demonstration")
+    with pytest.raises(ContractError, match="was played as split val"):
+        import_tank_runs([str(run), "--out", str(tmp_path / "records.jsonl"), "--split", "train"])
 
 
 @pytest.mark.unit
@@ -174,3 +221,183 @@ def test_batches_keep_order_under_both_limits() -> None:
     assert MAX_BATCH_RECORDS == 1000
     with pytest.raises(ContractError, match="over 100"):
         list(batches(records, max_bytes=100))
+
+
+# Three actions kept apart (#259).
+
+#: A rollout's motion row whose safety projection changed the motion.
+PROJECTED = {
+    "sampled_from": "model",
+    "applied": {"options": {"motion": "stop_none"}, "controls": {"drive": "stop", "turn": "none", "fire": False}},
+    "override": {
+        "kind": "safety_projection",
+        "detail": "motion forward_left is not admissible, projected to stop_none",
+    },
+    "ack": None,
+    "eligibility": "behavior",
+    "eligibility_reason": None,
+}
+
+
+def action(**changes: Any) -> dict[str, Any]:
+    return {**PROJECTED, **changes}
+
+
+@pytest.mark.unit
+def test_an_action_reads_back_whole_and_a_row_without_one_reads_as_unknown() -> None:
+    read = DecisionAction.from_json(through_json(PROJECTED))
+    assert read == DecisionAction(
+        sampled_from="model",
+        eligibility="behavior",
+        applied=PROJECTED["applied"],
+        override=Override("safety_projection", PROJECTED["override"]["detail"]),
+    )
+    assert read.to_json() == PROJECTED
+    assert DecisionAction.from_row({"action": PROJECTED}) == read
+    assert DecisionAction.from_row(rows(FIXTURES[0])[0]) is None
+    explicit = DecisionAction.from_json(action(sampled_from={"motion": {"stop_none": 0.5, "forward_left": 0.5}}))
+    assert explicit.sampled_from == {"motion": {"stop_none": 0.5, "forward_left": 0.5}}
+    acknowledged = DecisionAction.from_json(action(ack={"frame_hash": "abc"}))
+    assert acknowledged.ack == {"frame_hash": "abc"}
+
+
+@pytest.mark.unit
+def test_a_greedy_choice_is_a_label_that_says_why() -> None:
+    greedy = DecisionAction.from_json(action(sampled_from="greedy", eligibility="label", eligibility_reason="greedy"))
+    assert (greedy.eligibility, greedy.eligibility_reason) == ("label", "greedy")
+    teacher = DecisionAction.from_json(action(sampled_from="greedy", eligibility="label"))
+    assert teacher.eligibility_reason is None
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"sampled_from": "greedy"}, "greedy is not a behavior sample"),
+        ({"sampled_from": None}, "not drawn is not a behavior sample"),
+        ({"sampled_from": "argmax"}, "sampled_from must be"),
+        ({"sampled_from": {"motion": {"stop_none": 2.0}}}, "out of"),
+        ({"eligibility": "maybe"}, "eligibility 'maybe'"),
+        ({"eligibility": "ineligible"}, "ineligible decision gives its reason"),
+        ({"eligibility_reason": "greedy"}, "behavior sample gives no eligibility reason"),
+        ({"override": {"kind": "fault", "detail": "x"}}, "override kind 'fault'"),
+        ({"override": {"kind": None, "detail": "swap_selected_turn"}}, "nothing reported has no detail"),
+        ({"override": {"kind": "forced"}}, "kind and detail"),
+        ({"applied": {"options": {"motion": "stop_none"}}}, "options .* and the raw controls"),
+        ({"ack": "frame"}, "acknowledgement"),
+        ({"extra": 1}, "has keys"),
+    ],
+)
+@pytest.mark.unit
+def test_an_action_is_refused(changes: dict[str, Any], message: str) -> None:
+    with pytest.raises(ContractError, match=message):
+        DecisionAction.from_json(action(**changes))
+
+
+def projected_report(*actions: dict[str, Any] | None, chosen: str = "forward_left") -> EpisodeReport:
+    return EpisodeReport(
+        episode="ep",
+        score=1.0,
+        decisions=tuple((f"r{i}", {"motion": chosen}) for i in range(len(actions))),
+        actions=tuple(None if a is None else DecisionAction.from_json(a) for a in actions),
+    )
+
+
+@pytest.mark.unit
+def test_a_report_keeps_selected_and_applied_apart_and_reads_back_whole() -> None:
+    applied_as_selected = action(
+        applied={**PROJECTED["applied"], "options": {"motion": "forward_left"}}, override=None
+    )
+    report = projected_report(PROJECTED, applied_as_selected, None)
+    payload = through_json(report.payload())
+    assert payload["metadata"]["honing"]["version"] == EPISODE_VERSION == 2
+    assert payload["metadata"]["honing"]["chosen"] == [{"motion": "forward_left"}] * 3
+    assert payload["metadata"]["honing"]["actions"] == [PROJECTED, applied_as_selected, None]
+    assert EpisodeReport.from_payload(payload) == report
+    # Without actions every decision's is unknown.
+    assert EpisodeReport(episode="ep", score=1.0, decisions=(("a", {"q": "x"}),)).actions == (None,)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"override": None}, "differs from the selected one, with no override"),
+        ({"applied": {"options": {"weapon": "hold"}, "controls": {}}}, "applied answers"),
+        ({"sampled_from": {"weapon": {"hold": 1.0}}}, "must cover the questions"),
+    ],
+)
+@pytest.mark.unit
+def test_a_report_refuses_an_action_that_does_not_fit_its_choice(changes: dict[str, Any], message: str) -> None:
+    with pytest.raises(ContractError, match=message):
+        projected_report(action(**changes))
+
+
+@pytest.mark.unit
+def test_only_a_replacing_override_can_apply_the_selected_action() -> None:
+    with pytest.raises(ContractError, match="safety_projection' changed nothing"):
+        projected_report(PROJECTED, chosen="stop_none")
+    with pytest.raises(ContractError, match="kind None changed nothing"):
+        projected_report(action(override={"kind": None, "detail": None}), chosen="stop_none")
+    forced = action(
+        override={"kind": "forced", "detail": "one legal action"},
+        sampled_from=None,
+        eligibility="ineligible",
+        eligibility_reason="forced",
+    )
+    assert projected_report(forced, chosen="stop_none").actions[0] is not None
+    with pytest.raises(ContractError, match="needs the applied action"):
+        projected_report(action(applied=None))
+
+
+@pytest.mark.unit
+def test_a_version_1_report_still_reads_with_no_actions() -> None:
+    # As #229's EpisodeReport wrote it.
+    v1 = {
+        "score": 1.0,
+        "feedback": None,
+        "references": ["a", "b"],
+        "metadata": {
+            "task": "t",
+            "honing": {"format": EPISODE_FORMAT, "version": 1, "episode": "ep", "chosen": [{"q": "x"}, {"q": "y"}]},
+        },
+    }
+    report = EpisodeReport.from_payload(v1)
+    assert report.decisions == (("a", {"q": "x"}), ("b", {"q": "y"})) and report.actions == (None, None)
+    for version, change in ((1, {"actions": [None, None]}), (2, {}), (3, {"actions": [None, None]})):
+        body = {**v1["metadata"]["honing"], "version": version, **change}  # type: ignore[dict-item]
+        with pytest.raises(ContractError, match=r"has keys|reads versions"):
+            EpisodeReport.from_payload({**v1, "metadata": {**v1["metadata"], "honing": body}})
+
+
+@pytest.mark.unit
+def test_the_report_id_did_not_move_with_the_version() -> None:
+    # A changed derivation would make a second report for an episode already reported, so the value is pinned.
+    assert episode_report_id("ep") == hashlib.sha256(b"honing-episode\x001\x00ep").hexdigest()[:32]
+
+
+@pytest.mark.unit
+def test_the_label_is_the_selected_action_with_its_own_probabilities_never_the_applied_one() -> None:
+    row = next(row for row in rows(FIXTURES[0]) if set(row["questions"]) == {"motion"})
+    selected = row["chosen"]["motion"]
+    other = next(option for option in row["questions"]["motion"]["criteria"] if option != selected)
+    moved = action(
+        applied={"options": {"motion": other}, "controls": {}},
+        override={"kind": None, "detail": None},
+    )
+    report = EpisodeReport.from_rows([{**row, "action": moved}], episode="ep", score=1.0)
+    record = RecordedDecision.from_row(row, TAGS)
+    [(_, chosen)] = report.decisions
+    sample = record.sample(chosen, reward=1.0, group="g", release_id=None, harness_id=None, behavior=True)
+    assert sample.chosen == (("motion", selected),)
+    assert sample.behavior_probs == (
+        ("motion", tuple((o, float(p)) for o, p in row["answers"]["motion"]["probabilities"].items())),
+    )
+
+
+@pytest.mark.unit
+def test_a_row_names_its_branch_and_an_older_row_reads_as_no_branch() -> None:
+    row = rows(FIXTURES[0])[0]
+    assert "branch" not in row and RecordedDecision.from_row(row, TAGS).branch is None
+    kept = RecordedDecision.from_row({**row, "branch": "forward_left"}, TAGS)
+    assert kept.branch == "forward_left"
+    assert RecordedDecision.from_payload(through_json(kept.payload())) == kept
+    assert RecordedDecision.from_row({**row, "branch": None}, TAGS).branch is None

@@ -22,15 +22,22 @@ import threading
 import urllib.error
 import uuid
 from collections.abc import Iterator
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from honing.backends.reef import EpisodeReport, RecordedDecision, ReefDataProvider, batches, decisions_from_job
+from honing.backends.reef import (
+    TRAINING_SPLITS,
+    DecisionAction,
+    EpisodeReport,
+    RecordedDecision,
+    ReefDataProvider,
+    batches,
+    decisions_from_job,
+)
 from honing.backends.reef.tank import run_records
-from honing.backends.tank.decisions import decisions_from_log
+from honing.backends.tank.decisions import decision_from_row
 from honing.backends.tank.e2e import build
 from honing.core import DataContract, DecisionSample
 from tests.test_reef_recipe import SCENARIO, TOKEN, Reef, wait
@@ -100,21 +107,39 @@ def sampled(reef: Reef, report: dict[str, Any]) -> bool:
         after = page["next"]
 
 
+def kind(run: Path) -> str:
+    """How the round was played: ``rollout`` or ``evaluation``."""
+    kind: str = json.loads((run / "manifest.json").read_text())["kind"]
+    return kind
+
+
+def logged(run: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in (run / "decisions.jsonl").read_text().splitlines() if line.strip()]
+
+
 def from_logs(job: dict[str, Any], runs: dict[str, Path], *, behavior: bool) -> list[DecisionSample]:
-    """What ``decisions_from_log`` builds from the rounds of one job, rewarded as the test's stage rewards them."""
+    """What ``decision_from_row`` builds from the rounds of one job that may train, rewarded as the test's stage
+    rewards them: a training round's rows that are not ``ineligible``. ``behavior`` keeps the probabilities of the
+    rows that are behavior samples, as the provider does."""
     decisions: list[DecisionSample] = []
     for sample in job["samples"]:
         run = runs[sample["trajectory"]["extra"]["honing"]["episode"]]
+        if tags(run)["split"] not in TRAINING_SPLITS:
+            continue
         score = run_records(run, tags(run))[-1]["payload"]["score"]
-        decisions += decisions_from_log(
-            run,
-            reward=score - 0.5,
-            group=tags(run)["task"],
-            release_id=None,
-            harness_id=tags(run)["harness"],
-            behavior=behavior,
-            policy_checksum=tags(run)["policy"],
-        )
+        decisions += [
+            decision_from_row(
+                row,
+                reward=score - 0.5,
+                group=tags(run)["task"],
+                release_id=None,
+                harness_id=tags(run)["harness"],
+                behavior=behavior and row["action"]["eligibility"] == "behavior",
+                policy_checksum=tags(run)["policy"],
+            )
+            for row in logged(run)
+            if row["action"]["eligibility"] != "ineligible"
+        ]
     return decisions
 
 
@@ -168,26 +193,52 @@ def test_the_tank_dry_run_records_every_stage_in_reef_and_trains_on_its_job_data
         run.context.components["endpoints"].close()
         run.context.components["grader"].close()
     assert [outcome.move.kind for outcome in outcomes] == ["harness", "train", "train"]
+    # Each round is tagged with what it was played for: its task's split in the suite (#259).
+    for path in runs.values():
+        assert tags(path)["split"] == ("val" if path.name.startswith("tank-val-") else "train")
+    assert {tags(path)["split"] for path in runs.values()} == {"train", "val"}
 
     # 1. Every question is one Reef record matching its decisions.jsonl row, those answered while Reef was down too.
-    # Reef also holds the weapon branches the game did not take: recorded, never referenced. A row names no branch,
-    # so the record of a branch the game kept differs from the row's in its branch name alone.
+    # Reef also holds the weapon branches the game did not take: recorded, never referenced. A row names the branch
+    # its request was in, so the record of a branch the game kept is the row's exactly (#259, point a).
     assert answered_while_down[0] > 0
     inferences = stored(reef, "inference")
     assert len(inferences) == len(set(inferences))
+    kept_branches = 0
     for record_id in inferences:
         record = RecordedDecision.from_payload(payload(reef, record_id))
         if record_id in decisions:
-            assert replace(record, branch=None) == RecordedDecision.from_payload(decisions[record_id]["payload"])
+            assert record == RecordedDecision.from_payload(decisions[record_id]["payload"])
+            kept_branches += record.branch is not None
         else:
             assert record.branch is not None and record.tags["episode"] in runs
+    assert kept_branches > 0
+    # So importing the rounds again from their run directories conflicts with nothing and adds nothing.
+    post(reef, [record for records in expected.values() for record in records])
+    assert len(stored(reef, "inference")) == len(inferences) and len(stored(reef, "report")) == len(runs)
 
     # 5. Every graded episode has one report referencing its decisions, and a malformed one is refused at admission.
-    for records in expected.values():
+    # Each decision's selected action, the distribution it was drawn from and the applied action come back from Reef
+    # as the local log has them (#259), and so does the controller's reason when they differ.
+    for episode, records in expected.items():
         report = records[-1]
-        assert EpisodeReport.from_payload(payload(reef, report["agent_record_id"])) == EpisodeReport.from_payload(
-            report["payload"]
-        )
+        back = EpisodeReport.from_payload(payload(reef, report["agent_record_id"]))
+        assert back == EpisodeReport.from_payload(report["payload"])
+        rows = logged(runs[episode])
+        assert [dict(chosen) for _, chosen in back.decisions] == [row["chosen"] for row in rows]
+        assert back.actions == tuple(DecisionAction.from_json(row["action"]) for row in rows)
+        for action, row in zip(back.actions, rows, strict=True):
+            assert action is not None and action.applied is not None
+            assert dict(action.applied["options"]) == {key: row["chosen"][key] for key in row["questions"]} or (
+                action.override is not None
+            )
+            # No fault was injected, so every override is one the controller reported.
+            assert action.override is None or action.override.kind is not None
+            # An evaluation (a minibatch or a gate round) never trains (#259).
+            assert (action.eligibility, action.eligibility_reason) == {
+                "rollout": ("behavior", None),
+                "evaluation": ("ineligible", "evaluation"),
+            }[kind(runs[episode])]
     no_task = copy.deepcopy(report["payload"])
     del no_task["metadata"]["task"]
     status, message = refused(reef, "/reef/report", {**no_task, "agent_record_id": uuid.uuid4().hex})
@@ -210,28 +261,44 @@ def test_the_tank_dry_run_records_every_stage_in_reef_and_trains_on_its_job_data
     status, message = refused(reef, "/reef/report", {**unknown, "agent_record_id": uuid.uuid4().hex})
     assert status == 400 and "must identify an existing inference" in message
 
-    # 3 and 4. The sft move trained on Reef's first job: the test stage's samples of the rounds, as decisions_from_log
-    # builds them, and its commit record names the job.
+    # 3 and 4. The sft move skipped every job holding nothing to train on, the harness move's evaluations and every
+    # gate's validation rounds, each with its reason, and trained on the first job holding a rollout: the test
+    # stage's samples of the rounds, as decisions_from_log builds them. Its commit record names the job.
     trainer = run.context.components["trainer"]
-    sft = trainer.batches[0]
+    (sft,) = [batch for batch in trainer.batches if batch.batch_id.startswith("reef:")]
     job_id = sft.batch_id.removeprefix(f"reef:{SCENARIO}/")
     consumed = json.loads((reef.spool / f"{job_id}.json").read_text())
-    assert list(sft.decisions) == from_logs(consumed, runs, behavior=sft.contract.requires_logprobs)
+    assert sft.decisions and list(sft.decisions) == from_logs(consumed, runs, behavior=sft.contract.requires_logprobs)
+    kinds = {kind(runs[sample["trajectory"]["extra"]["honing"]["episode"]]) for sample in consumed["samples"]}
+    assert "rollout" in kinds
     commits = [json.loads(line) for line in (work / "releases/commits.jsonl").read_text().splitlines()]
-    assert commits[2]["candidate"]["batch_id"] == sft.batch_id
-    assert commits[2]["op"] in ("publish", "reject") and commits[2]["decision"]["policy"] == "paired_interval"
+    assert commits[3]["candidate"]["batch_id"] == sft.batch_id
+    assert commits[3]["op"] in ("publish", "reject") and commits[3]["decision"]["policy"] == "paired_interval"
+    skipped = sorted(reef.spool.glob("*.skipped-sft"))
+    assert skipped, "the sft move skipped no job"
+    for marker in skipped:
+        reason = json.loads(marker.read_text())
+        assert reason["contract"] == "label" and set(reason["left_out"]) <= {"split val", "ineligible (evaluation)"}
+        job = json.loads(marker.with_suffix(".json").read_text())
+        assert from_logs(job, runs, behavior=False) == []
+        # A skipped job finished in Reef, so it held up nothing, and its data still reads.
+        assert reef.jobs()[job["job_id"]] == "finished"
+    assert not list(reef.spool.glob("*.consumed-*"))
 
-    # After a restart the consumed job stays consumed: the next move draws the next job, and no record is in two jobs.
-    wait(lambda: len(reef.spooled()) == 2, 120, "the next job was not spooled")
+    # After a restart the consumed job stays consumed: the next move draws a later job, and no record is in two jobs.
+    # Reef runs one job at a time, so the job after the last one Honing consumed or skipped is the one pending.
+    provider = ReefDataProvider(reef.spool, wait_s=300, poll_s=0.5)
+    wait(lambda: bool(provider.pending()), 120, "the next job was not spooled")
     reef.stop()
     reef.start()
-    drawn = ReefDataProvider(reef.spool, wait_s=120, poll_s=0.5).next_batch(DataContract("typed_decisions"))
+    drawn = provider.next_batch(DataContract("typed_decisions"))
     assert drawn is not None and drawn.batch_id != sft.batch_id
-    wait(lambda: len(reef.spooled()) == 3, 120, "the job after a restart was not spooled")
+    wait(lambda: bool(provider.pending()), 120, "the job after a restart was not spooled")
     jobs = reef.spooled()
     sources = [record for job in jobs for sample in job["samples"] for record in sample["source_agent_record_ids"]]
     assert len(sources) == len(set(sources))
     for job in jobs:
+        # Only the rollouts' decisions train, and keep behavior probabilities: an evaluation's never do.
         assert list(decisions_from_job(job, behavior=True)) == from_logs(job, runs, behavior=True)
     wait(lambda: reef.jobs()[job_id] == "finished", 60, "the consumed job did not finish")
 

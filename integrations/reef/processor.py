@@ -19,14 +19,17 @@ from reef.train.types import JobData, Sample, TrajectorySample
 DECISION_FORMAT = "honing-decision"
 EPISODE_FORMAT = "honing-episode"
 LABEL_FORMAT = "honing-label"
-FORMAT_VERSION = 1
+DECISION_VERSIONS = (1,)
+#: Version 2 reports add each decision's action (#259); version 1 reports still make samples.
+EPISODE_VERSIONS = (1, 2)
 #: The ATIF version of Reef's own trajectories at bc8c150 (reef/core/trajectories.py).
 ATIF_VERSION = "ATIF-v1.7"
 
 
-def _honing(payload: Mapping[str, Any], kind: str) -> Mapping[str, Any] | None:
+def _honing(payload: Mapping[str, Any], kind: str, versions: tuple[int, ...]) -> Mapping[str, Any] | None:
     body = payload.get("honing")
-    if isinstance(body, Mapping) and body.get("format") == kind and body.get("version") == FORMAT_VERSION:
+    version = body.get("version") if isinstance(body, Mapping) else None
+    if isinstance(body, Mapping) and body.get("format") == kind and version in versions and type(version) is int:
         return body
     return None
 
@@ -35,7 +38,8 @@ class DecisionEpisodeSamples(ReportSamples):
     """One sample per reported episode: its decisions in play order as one ATIF trajectory.
 
     Each step is one decision record's ``honing`` payload, with the policy's
-    choice from the report and the record's id, under ``extra.honing``. The
+    choice from the report, the decision's action when the report has one
+    (version 2), and the record's id, under ``extra.honing``. The
     report's score is the reward in ``extra.reef``, and the task groups the
     sample. A report of another format, or with no score, trains nothing.
 
@@ -65,7 +69,7 @@ class DecisionEpisodeSamples(ReportSamples):
     def make_sample(self, context: ReportContext) -> Sample | SkippedReport:
         report = context.report.payload
         metadata = report.get("metadata")
-        episode = _honing(metadata, EPISODE_FORMAT) if isinstance(metadata, Mapping) else None
+        episode = _honing(metadata, EPISODE_FORMAT, EPISODE_VERSIONS) if isinstance(metadata, Mapping) else None
         if episode is None:
             return SkippedReport(f"report {context.report.agent_record_id} is not a {EPISODE_FORMAT} report")
         if context.score is None:
@@ -78,9 +82,12 @@ class DecisionEpisodeSamples(ReportSamples):
                 f"report {context.report.agent_record_id} has {len(chosen) if isinstance(chosen, list) else 'no'} "
                 f"choices for {len(context.inferences)} decisions"
             )
+        actions = episode.get("actions", [None] * len(chosen))
+        if not isinstance(actions, list) or len(actions) != len(chosen):
+            raise ValueError(f"report {context.report.agent_record_id} needs one action per decision")
         steps = [
-            self.step(index, record, choice)
-            for index, (record, choice) in enumerate(zip(context.inferences, chosen, strict=True))
+            self.step(index, record, choice, action)
+            for index, (record, choice, action) in enumerate(zip(context.inferences, chosen, actions, strict=True))
         ]
         feedback = report.get("feedback")
         tags = context.inferences[0].payload.get("metadata", {}).get("tags", {})
@@ -88,7 +95,7 @@ class DecisionEpisodeSamples(ReportSamples):
         trajectory = {
             "schema_version": ATIF_VERSION,
             "session_id": episode.get("episode"),
-            "agent": {"name": "honing", "version": str(FORMAT_VERSION)},
+            "agent": {"name": "honing", "version": str(episode["version"])},
             "steps": steps,
             "extra": {
                 "reef": {
@@ -97,7 +104,7 @@ class DecisionEpisodeSamples(ReportSamples):
                 },
                 "honing": {
                     "format": EPISODE_FORMAT,
-                    "version": FORMAT_VERSION,
+                    "version": episode["version"],
                     "episode": episode.get("episode"),
                     "task": task,
                     "tags": dict(tags),
@@ -107,8 +114,8 @@ class DecisionEpisodeSamples(ReportSamples):
         return TrajectorySample(trajectory, group_id=task)
 
     @staticmethod
-    def step(index: int, record: AgentRecord, choice: object) -> dict[str, Any]:
-        decision = _honing(record.payload, DECISION_FORMAT)
+    def step(index: int, record: AgentRecord, choice: object, action: object = None) -> dict[str, Any]:
+        decision = _honing(record.payload, DECISION_FORMAT, DECISION_VERSIONS)
         if decision is None:
             raise ValueError(f"record {record.agent_record_id} is not a {DECISION_FORMAT} record")
         # Ordered fields are [name, value] pairs, since Reef stores payloads with sorted keys.
@@ -120,7 +127,14 @@ class DecisionEpisodeSamples(ReportSamples):
             "step_id": index + 1,
             "source": "agent",
             "message": "",
-            "extra": {"honing": {**decision, "record_id": record.agent_record_id, "chosen": dict(choice)}},
+            "extra": {
+                "honing": {
+                    **decision,
+                    "record_id": record.agent_record_id,
+                    "chosen": dict(choice),
+                    **({} if action is None else {"action": action}),
+                }
+            },
         }
 
 

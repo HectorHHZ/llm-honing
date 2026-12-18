@@ -564,7 +564,8 @@ def test_every_request_of_a_tank_round_is_one_reef_record_matching_its_decision_
     assert outcome.exit_code == 0
     run = Path(outcome.workspace_location)  # type: ignore[arg-type]
     tags = json.loads((run / "manifest.json").read_text())["reef_tags"]
-    assert set(tags) == {"episode", "task", "harness", "policy"} and tags["task"] == task.task_id
+    assert set(tags) == {"episode", "task", "harness", "policy", "split"} and tags["task"] == task.task_id
+    assert tags["split"] == "val"
     rows = [json.loads(line) for line in (run / "decisions.jsonl").read_text().splitlines()]
     assert rows
     counts: dict[str, Any] = {}
@@ -575,17 +576,11 @@ def test_every_request_of_a_tank_round_is_one_reef_record_matching_its_decision_
 
     wait_for(settled, 60)
     assert counts["refused"] == 0 and counts["invalid"] == 0 and counts["dropped_requests"] == 0
+    # A row names the branch its request was in, so the record rebuilt from it is the server's exactly (#259).
     for row in rows:
         stored = reef.payload(scenario, decision_record_id(tags["episode"], row["request_id"]))
         assert stored is not None, row["request_id"]
-        recorded = RecordedDecision.from_payload(stored)
-        assert replace_branch(recorded) == RecordedDecision.from_row(row, tags)
+        assert RecordedDecision.from_payload(stored) == RecordedDecision.from_row(row, tags)
+    assert any(row["branch"] is not None for row in rows)
     # Every request the server answered is a record: the rows' requests, and the weapon branches the game did not use.
     assert counts["sent"] > len(rows)
-
-
-def replace_branch(record: RecordedDecision) -> RecordedDecision:
-    """``record`` as ``RecordedDecision.from_row`` builds it: a decisions.jsonl row does not name its branch."""
-    import dataclasses
-
-    return dataclasses.replace(record, branch=None)
