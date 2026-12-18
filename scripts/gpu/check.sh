@@ -11,7 +11,16 @@
 #    The step fails when none ran or one was skipped, since a skip here means the machine is missing something.
 # 2. tank-direction-edit: configs/e2e/tank_direction_edit.json on a real NanoJev (the first two GPUs serve, the third
 #    makes the edit), and its train move must publish.
-# With a fourth GPU, steps 1 and 2 run at once.
+# 3. sglang-runners: after the gpu tests, on their GPU, the runner checks of the tank and workspace runners with
+#    Qwen3-0.6B served by SGLang.
+# With a fourth GPU, steps 1 and 3 run beside step 2.
+#
+# With FULL=1, the nightly check of main, it then runs on the first four GPUs:
+# 4. nanojev-strict: scripts/gpu/nanojev_strict.py on the pinned NanoJev (serving, replay, a second GPU, raw
+#    states, sft and the direction edit, each against a fixed rule), on the first three GPUs.
+# 5. tank-faults: the #171 fault library on NanoJev, gated (configs/e2e/tank_faults_nanojev.json).
+# 6. tank-corrected: the #177 weights fixes and the #170 restored field on that library
+#    (scripts/e2e/tank_corrected.py).
 # Writes <out-dir>/summary.md (a table, then the gate's line) and each step's log, and exits 1 if a step failed, 3 if a
 # GPU was bad.
 set -uo pipefail
@@ -58,6 +67,26 @@ tank_direction_edit() {
     python scripts/e2e/check_campaign.py "$out/tank" --expect train=published
 }
 
+sglang_runners() {
+  local config
+  for config in tank_runner_check_sglang workspace_runner_check_sglang; do
+    HONING_SGLANG_GPUS=$test_gpu python scripts/e2e/check_runner.py --config "configs/e2e/$config.json" \
+      --work-dir "$out/$config" || return 1
+  done
+}
+
+nanojev_strict() {
+  python scripts/gpu/nanojev_strict.py --work-dir "$out/strict" --gpus "${gpus[0]},${gpus[1]},${gpus[2]}"
+}
+
+nanojev_env() {
+  HONING_NANOJEV_GPUS=${gpus[0]},${gpus[1]} HONING_NANOJEV_TRAIN_GPU=${gpus[2]} HONING_NANOJEV_EDIT_GPU=$test_gpu "$@"
+}
+
+test_lane() {
+  step gpu-tests gpu_tests && step sglang-runners sglang_runners
+}
+
 start=$SECONDS
 python scripts/gpu/health.py "$out/health" "${gpus[@]}" > "$out/gpu-health.log" 2>&1
 health=$?
@@ -69,18 +98,28 @@ if [ $health -eq 3 ]; then
 fi
 
 if [ ${#gpus[@]} -eq 4 ]; then
-  step gpu-tests gpu_tests &
+  test_lane &
   tests=$!
   step tank-direction-edit tank_direction_edit
   tank=$?
   wait $tests
   tests=$?
 else
-  step gpu-tests gpu_tests
+  test_lane
   tests=$?
   step tank-direction-edit tank_direction_edit
   tank=$?
 fi
-cat "$out/gpu-tests.row" "$out/tank-direction-edit.row" >> "$out/summary.md"
+full=0
+if [ "${FULL:-0}" = 1 ]; then
+  step nanojev-strict nanojev_strict || full=1
+  step tank-faults nanojev_env python scripts/e2e/tank_faults.py --config configs/e2e/tank_faults_nanojev.json \
+    --work-dir "$out/faults" || full=1
+  step tank-corrected nanojev_env python scripts/e2e/tank_corrected.py --config configs/e2e/tank_faults_nanojev.json \
+    --work-dir "$out/corrected" || full=1
+fi
+for name in gpu-tests sglang-runners tank-direction-edit nanojev-strict tank-faults tank-corrected; do
+  [ -f "$out/$name.row" ] && cat "$out/$name.row" >> "$out/summary.md"
+done
 grep -h "^train:" "$out/tank-direction-edit.log" | head -1 | sed 's/^/\n/' >> "$out/summary.md"
-[ $tests -eq 0 ] && [ $tank -eq 0 ]
+[ $tests -eq 0 ] && [ $tank -eq 0 ] && [ $full -eq 0 ]
