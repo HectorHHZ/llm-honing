@@ -166,67 +166,69 @@ def _lane(game: Engine, target: Point, gap: float) -> tuple[Point, bool]:
     return (gx, gy), True
 
 
-def _hazards(game: Engine, edit: int) -> list[tuple[float, float, float]]:
+def _hazards(game: Engine, edits: tuple[int, ...]) -> list[tuple[float, float, float]]:
     hazards = [(e["x"], e["y"], e["radius"] + e["speed"] * 0.26) for e in game.room["enemies"] if e["contact_damage"]]
-    for seconds in ((0.27, 0.48) if edit == 3 else (0.27,)):
+    for seconds in ((0.27, 0.48) if 3 in edits else (0.27,)):
         hazards.extend(
             (b["x"] + b["vx"] * seconds, b["y"] + b["vy"] * seconds, 4) for b in game.bullets if b["hostile"]
         )
     return hazards
 
 
-def _risk(clearance: float, blocked: bool, h: int, edit: int) -> int:
+def _risk(clearance: float, blocked: bool, h: int, edits: tuple[int, ...]) -> int:
     if blocked:
         return 2
-    if edit == 3:
+    if 3 in edits:
         return 2 if clearance < 26 else 1 if clearance < 48 else 0
     risk = 2 if clearance < 21 else 1 if clearance < 38 else 0
     return 2 - risk if h == 4 else risk
 
 
-def _progress(gain: float, distance: float, gap: float, h: int, edit: int) -> int:
-    if edit == 1:
+def _progress(gain: float, distance: float, gap: float, h: int, edits: tuple[int, ...]) -> int:
+    if 1 in edits:
         error = abs(distance - gap)
         return 6 if error < 35 else 4 if error < 75 else 2 if distance > 75 else 0
     grade = round(3 + 3 * gain)
     return 6 - grade if h == 1 else grade
 
 
-def _alignment(miss: float, radius: float, blocked_lane: bool, h: int, edit: int) -> int:
-    if edit == 2:
+def _alignment(miss: float, radius: float, blocked_lane: bool, h: int, edits: tuple[int, ...]) -> int:
+    if 2 in edits:
         return max(0, 4 - round(miss / 17))
     grade = 2 if blocked_lane else sum(miss < radius + margin for margin in (1, 12, 28, 57))
     return 4 - grade if h == 2 else grade
 
 
-def _moves(game: Engine, target: Point, radius: float, gap: float, step: float, h: int, edit: int) -> list[int]:
+def _moves(
+    game: Engine, target: Point, radius: float, gap: float, step: float, h: int, edits: tuple[int, ...]
+) -> list[int]:
     x, y = game.player["x"], game.player["y"]
     tx, ty = target
     (gx, gy), blocked_lane = _lane(game, target, gap)
     initial = hypot(x - gx, y - gy)
-    hazards = _hazards(game, edit)
+    hazards = _hazards(game, edits)
     ids = []
     for mx, my in UNIT:
         nx = x + mx * step
         ny = y + my * step
         gain = (initial - hypot(nx - gx, ny - gy)) / step
-        progress = _progress(gain, hypot(nx - tx, ny - ty), gap, h, edit)
+        progress = _progress(gain, hypot(nx - tx, ny - ty), gap, h, edits)
         miss = min(abs(nx - tx), abs(ny - ty))
-        alignment = _alignment(miss, radius, blocked_lane, h, edit)
+        alignment = _alignment(miss, radius, blocked_lane, h, edits)
         clearance = min((hypot(ex - nx, ey - ny) - r for ex, ey, r in hazards), default=999)
-        risk = _risk(clearance, game.blocked(nx, ny, 10), h, edit)
+        risk = _risk(clearance, game.blocked(nx, ny, 10), h, edits)
         ids.append(_report(progress, alignment, risk))
     return ids
 
 
-def _shots(dx: float, dy: float, radius: float, h: int, edit: int) -> list[int]:
+def _shots(dx: float, dy: float, radius: float, h: int, edits: tuple[int, ...]) -> list[int]:
     distance = max(1, hypot(dx, dy))
     near = distance < 88 + 1.5 * radius
     shots = [_report(3, 0)]
     for sx, sy in SHOTS[1:]:
         along = (sx * dx + sy * dy) / distance
         off = abs(dx * sy - dy * sx)
-        if edit == 2:
+        if 2 in edits:
             alignment = max(0, round(4 * along))
             opportunity = 3 if along > 0 and off < radius + 10 else 2 if along > 0.55 else 0
         else:
@@ -240,6 +242,26 @@ def _shots(dx: float, dy: float, radius: float, h: int, edit: int) -> list[int]:
                 opportunity = 3 - opportunity
         shots.append(_report(3, alignment, opportunity=opportunity))
     return shots
+
+
+def _candidates(
+    game: Engine, door: Point, h: int, edits: tuple[int, ...]
+) -> tuple[Point, list[int], list[int], list[int]]:
+    """Return the target, move reports, shot reports and move indices without advancing the game."""
+    player = game.player
+    x, y = player["x"], player["y"]
+    enemies = game.room["enemies"]
+    step = player["speed"] * FRAME / FPS
+    if not enemies:
+        target = _waypoint(game, door)
+        valid, ids = _navigation(game, target, step)
+        return target, ids, [], valid
+    enemy = min(enemies, key=lambda e: (e["x"] - x) ** 2 + (e["y"] - y) ** 2)
+    tx, ty = enemy["x"], enemy["y"]
+    gap = 155 if enemy["kind"] == "boss" else 115
+    ids = _moves(game, (tx, ty), enemy["radius"], gap, step, h, edits)
+    shots = _shots(tx - x, ty - y, enemy["radius"], h, edits)
+    return (tx, ty), ids, shots, list(range(len(MOVES)))
 
 
 def _score(game: Engine) -> float:
@@ -269,17 +291,25 @@ def run(
     log: bool = False,
     explore: float = 0.0,
     rng: int = 0,
+    inspect_at: int | None = None,
 ) -> dict[str, object]:
     """Play one dungeon. Each combat action includes a move and a separate shot decision.
 
     The harness fault h reverses progress (1), alignment (2), ranged opportunity
     (3) or risk (4). An edit estimates progress from distance (1), estimates aim
     from angle (2) or extends the risk forecast (3). Zero disables each change.
+
+    inspect_at uses the zero-based decision index even when log is false.
+    Each variant applies one additional edit before the selected action.
+    Navigation keeps the same feasible moves and reports for all edits.
     """
     if hard not in (0, 1) or h not in range(5) or edit not in range(4):
         raise ValueError("expected hard in 0..1, h in 0..4 and edit in 0..3")
     if len(table) < 420 or explore < 0:
         raise ValueError("expected at least 420 scores and a nonnegative exploration temperature")
+    if inspect_at is not None and (type(inspect_at) is not int or inspect_at < 0):
+        raise ValueError("inspect_at must be a nonnegative decision index")
+    inspection: dict[str, object] = {}
     game = setup(seed, hard)
     rnd = random.Random(seed + rng)
     trace: list[list[object]] = []
@@ -289,22 +319,17 @@ def run(
     while game.status == "running":
         player = game.player
         x, y = player["x"], player["y"]
-        enemies = game.room["enemies"]
-        step = player["speed"] * FRAME / FPS
         if game.current != last:
             door = _route(game, graph)
             last = game.current
-        if enemies:
-            enemy = min(enemies, key=lambda e: (e["x"] - x) ** 2 + (e["y"] - y) ** 2)
-            tx, ty = enemy["x"], enemy["y"]
-            gap = 155 if enemy["kind"] == "boss" else 115
-            ids = _moves(game, (tx, ty), enemy["radius"], gap, step, h, edit)
-            shots = _shots(tx - x, ty - y, enemy["radius"], h, edit)
-            valid = list(range(len(MOVES)))
-        else:
-            tx, ty = _waypoint(game, door)
-            valid, ids = _navigation(game, (tx, ty), step)
-            shots = []
+        (tx, ty), ids, shots, valid = _candidates(game, door, h, (edit,))
+        if inspect_at == steps or (shots and inspect_at == steps + 1):
+            # Both decisions precede the same engine step. Only their candidate lists differ.
+            variants = {}
+            for change, name in enumerate(("path", "aim", "danger"), 1):
+                _, moves, attacks, _ = _candidates(game, door, h, (edit, change))
+                variants[name] = attacks if inspect_at != steps else moves
+            inspection = {"state_key": game.digest(), "variants": variants}
         i = _select(ids, table, explore, rnd)
         j = _select(shots, table, explore, rnd) if shots else 0
         steps += 1 + int(bool(shots))
@@ -314,24 +339,27 @@ def run(
                 round(x),
                 round(y),
                 player["health"],
-                len(enemies),
+                len(game.room["enemies"]),
                 game.metrics["kills"],
                 round(tx),
                 round(ty),
                 sum(1 for bullet in game.bullets if bullet["hostile"]),
             ]
-            if not enemies:
+            if not shots:
                 public.append(valid)
             trace.append([game.tick, ids, i, public])
             if shots:
                 trace.append([game.tick, shots, j, public])
         game.step(Action(*MOVES[valid[i]], *SHOTS[j]), FRAME)
+    if inspect_at is not None and not inspection:
+        raise ValueError(f"decision {inspect_at} exceeds episode length of {steps} decisions")
     return {
         "win": int(game.status == "won"),
         "score": _score(game),
         "outcome": {"won": "win", "truncated": "timeout", "lost": "loss"}[game.status],
         "steps": steps,
         "trace": trace,
+        **inspection,
     }
 
 

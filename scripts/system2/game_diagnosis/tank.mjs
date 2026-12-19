@@ -1,5 +1,6 @@
 // Read one JSON job per line. Each seed runs one round, with the player
 // in seat seed % 2. The game decides when a round ends, including timeouts.
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import {
@@ -316,6 +317,45 @@ const opponentTable = Array.from({ length: 420 }, (_, code) => {
     );
 });
 
+// The public trace rounds positions and omits pending commands. Hash the
+// full precision physics state before either player issues a new command.
+function stateKey(game, stopAt) {
+    const snapshot = {
+        walls: game.maze.walls,
+        links: game.maze.links,
+        elapsed: game.elapsed,
+        timeLeft: game.timeLeft,
+        shots: game.shots,
+        stopAt,
+        tanks: game.tanks.map((t) => [
+            t.id,
+            t.x,
+            t.y,
+            t.angle,
+            t.alive,
+            t.cooldown,
+            t.executedDrive,
+            t.executedTurn,
+            t.drive,
+            t.turn,
+            t.commandUntil,
+            t.turnUntil,
+            t.pendingFire,
+            t.pendingFireAt,
+        ]),
+        bullets: game.bullets.map((b) => [
+            b.owner,
+            b.x,
+            b.y,
+            b.vx,
+            b.vy,
+            b.age,
+            b.bounces,
+        ]),
+    };
+    return createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+}
+
 export function run(
     seed,
     {
@@ -326,6 +366,7 @@ export function run(
         log = false,
         explore = 0,
         rng: rollSeed = 0,
+        inspect_at: inspectAt,
     },
 ) {
     const game = new Game(seed);
@@ -334,6 +375,7 @@ export function run(
     const random = rng((rollSeed + seed) >>> 0);
     const trace = [];
     const stopAt = [0, 0];
+    let inspection;
     let steps = 0,
         visibleSteps = 0,
         nextOpponent = 0;
@@ -352,6 +394,20 @@ export function run(
                 ? observe(game, opponent, frames, 0, 0, hard || late)
                 : null;
         if (own) {
+            // inspect_at counts player decisions from zero, even with logging
+            // off. Each edit reads the same state and leaves play unchanged.
+            if (steps === inspectAt) {
+                const reports = (variant) =>
+                    observe(game, id, PLAYER_FRAMES, h, variant).codes;
+                inspection = {
+                    state_key: stateKey(game, stopAt),
+                    variants: {
+                        path: reports(1),
+                        aim: reports(2),
+                        danger: reports(3),
+                    },
+                };
+            }
             nearest = min(nearest, distance(game.tanks[0], game.tanks[1]));
             if (own.visible) visibleSteps++;
             const index = choose(own.codes, table, explore, random);
@@ -391,6 +447,7 @@ export function run(
         outcome: win ? "win" : draw ? "draw" : "loss",
         steps,
         trace,
+        ...inspection,
     };
 }
 

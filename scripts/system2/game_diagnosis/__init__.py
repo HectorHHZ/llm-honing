@@ -1,1 +1,1 @@
-"""Evaluate component attribution and repair in Tank War and REA-Issac."""
+"""Recommend a component to change by replaying a single game decision."""

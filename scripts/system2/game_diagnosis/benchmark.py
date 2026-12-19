@@ -12,13 +12,11 @@ from typing import Any
 
 Record = dict[str, Any]
 DATA = Path(__file__).with_name("data")
-DATA_SHA = "1dcfae06c4fe796e3d5bf55c5de95d6e6113cf85d2aee671917df93ac340b9c5"
+DATA_SHA = "cc03546ac7f61d871595a425dc65dfda872b16795d3edbc3bff3febe54d7b3e4"
 GAMES = ("tank", "issac")
 SIDES = ("harness", "weights")
-H = ("GEPA", "Meta")
-W = ("SFT", "GRPO")
-PROBES = (*H, *W)
-MODES = ("Pure", "H", "W", "Full", "All4", "Adaptive")
+EDITS = ("path", "aim", "danger", "risk_first", "safety")
+LABELS = {"a": "harness", "b": "weights", "c": "none"}
 FEATURES = list(product(range(7), range(5), range(3), range(4)))
 TASK = {
     "tank": "Win this tank duel. Reach a firing lane, avoid shells and self hits, destroy the opponent.",
@@ -54,20 +52,17 @@ def dataset() -> list[Record]:
     require(hashlib.sha256(raw).hexdigest() == DATA_SHA, "Dataset checksum mismatch")
     rows = [json.loads(line) for line in raw.splitlines()]
     index = records(DATA / "index.jsonl")
-    pairs = defaultdict(list)
+    groups = defaultdict(list)
     for row, meta in zip(rows, index, strict=True):
-        game, hard, _, side = meta["profile"].split("-")
+        game, hard, family, side = meta["profile"].split("-")
         t = row["trajectory"]
-        require(row["label"] == {"a": "harness", "b": "weights"}[side], "Label mismatch")
-        require(t["game"] == game and t["hard"] == int(hard) and not t["win"], "Scenario mismatch")
-        pairs[meta["seed"]].append((row["label"], t["outcome"]))
-    require(
-        len(pairs) == 96
-        and all(len(v) == 2 and {s for s, _ in v} == set(SIDES) and v[0][1] == v[1][1] for v in pairs.values()),
-        "Invalid matched pairs",
-    )
+        require(row["label"] == LABELS[side], "Label mismatch")
+        require(t["game"] == game and t["hard"] == int(hard) and t["win"] == int(side == "c"), "Scenario mismatch")
+        require(0 <= meta["at"] < len(t["trace"]) == t["steps"], "Invalid decision index")
+        groups[(game, hard, family, meta["seed"])].append(side)
+    require(len(groups) == 96 and all(sorted(g) == sorted(LABELS) for g in groups.values()), "Invalid triples")
     counts = Counter(x["profile"] for x in index)
-    require(len(counts) == 32 and set(counts.values()) == {6}, "Unbalanced profiles")
+    require(len(counts) == 48 and set(counts.values()) == {6}, "Unbalanced sample")
     return rows
 
 
@@ -102,7 +97,7 @@ def sample(game: str, row: list) -> list:
     ]
 
 
-def view(t: Record) -> Record:
+def view(t: Record, at: int) -> Record:
     """Keep all actions. Sample at most thirteen combat observations in time order."""
     game = t["game"]
     trace = t["trace"]
@@ -112,38 +107,32 @@ def view(t: Record) -> Record:
         sequences[name].append(chr(65 + action))
     combat = [r for r in trace if game == "tank" or r[3][4] > 0] or trace
     indices = sorted({i * (len(combat) - 1) // 12 for i in range(13)})
+    row = trace[at]
+    name, action = stream(game, row)
+    focus = {
+        "tick": row[0],
+        "stream": name,
+        "chosen": action,
+        "reports": ["".join(map(str, FEATURES[x])) for x in row[1]],
+        "state": row[3][: 11 if game == "tank" else 9],
+    }
     return {
         "game": game,
         "instruction": TASK[game],
         "difficulty": t["hard"],
-        "outcome": t["outcome"],
+        "focus": focus,
         "decisions": len(trace),
         "samples": [sample(game, combat[i]) for i in indices],
         "actions": {name: actions(seq) for name, seq in sequences.items() if seq},
     }
 
 
-def escalate(validation: Record) -> bool:
-    """Ask for the weight probes when neither harness edit adds two wins in twenty."""
-    return max(validation[m]["wins"] for m in H) - validation["current"]["wins"] < 2
-
-
-def probes(mode: str, validation: Record, plan: Record) -> tuple[str, ...]:
-    if mode == "Adaptive":
-        return PROBES if escalate(validation) else H
-    if mode == "Full":
-        require(plan["H"] in H and plan["W"] in W, "Invalid plan")
-        return plan["H"], plan["W"]
-    return {"plan": (), "Pure": (), "H": H, "W": W, "All4": PROBES}[mode]
-
-
-def prompt(mode: str, views: dict[str, Record], validation: dict[str, Record], plans: dict[str, Record]) -> str:
-    """The scorer's labels, gate and holdout vectors stay outside this function."""
-    payload = {}
-    for game in GAMES:
-        v = validation[game]
-        selected = probes(mode, v, plans[game])
-        evidence = {k: v[k] for k in ("current", *selected)} if selected else None
-        payload[game] = {"record": views[game], "validation": evidence}
-    prefix = "plan" if mode == "plan" else "diagnose"
-    return (DATA / f"{prefix}.txt").read_text(encoding="utf8") + encode(payload)
+def requests() -> list[Record]:
+    instruction = (DATA / "diagnose.txt").read_text(encoding="utf8")
+    schema = json.loads((DATA / "diagnose.json").read_text())
+    result = []
+    for i, (row, meta) in enumerate(zip(dataset(), records(DATA / "index.jsonl"), strict=True)):
+        prompt = instruction + encode(view(row["trajectory"], meta["at"]))
+        digest = hashlib.sha256(encode([prompt, schema]).encode()).hexdigest()
+        result.append({"batch": i, "prompt": prompt, "schema": schema, "sha256": digest})
+    return result

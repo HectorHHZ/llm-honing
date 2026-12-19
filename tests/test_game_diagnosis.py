@@ -1,153 +1,99 @@
-"""Offline regression tests for the two-game diagnosis benchmark."""
+"""Exercise the blind interface, counterfactual replay and both native engines."""
 
 from __future__ import annotations
 
 import json
+import shutil
+from collections import Counter
 from pathlib import Path
 
 import pytest
-from scripts.system2.game_diagnosis import issac
+from scripts.system2.game_diagnosis import issac, judge, replay
 from scripts.system2.game_diagnosis.__main__ import main
-from scripts.system2.game_diagnosis.benchmark import GAMES, MODES, encode, escalate, indexed, probes
-from scripts.system2.game_diagnosis.pipeline import Benchmark, predictions
-from scripts.system2.game_diagnosis.replay import arguments, check_gate, verify_profile
+from scripts.system2.game_diagnosis.benchmark import DATA, dataset, encode, indexed, records, requests
+from scripts.system2.game_diagnosis.pipeline import diagnose, score, success, validate_answer
+
+ANSWER = {"flag": "no", "part": "weights", "first": "path", "second": "aim", "third": "danger"}
 
 
 @pytest.mark.unit
-def test_scheduler_boundary_does_not_need_weight_results() -> None:
-    v = {"current": {"wins": 4}, "GEPA": {"wins": 3}, "Meta": {"wins": 5}}
-    assert escalate(v)
-    assert probes("Adaptive", v, {}) == ("GEPA", "Meta", "SFT", "GRPO")
-    v["Meta"]["wins"] = 6
-    assert probes("Adaptive", v, {}) == ("GEPA", "Meta")
-    with pytest.raises(ValueError, match="Invalid plan"):
-        probes("Full", v, {"H": "SFT", "W": "GRPO"})
+def test_blinding_and_controls() -> None:
+    jobs = requests()
+    assert len(jobs) == 288
+    assert len({j["prompt"].rsplit("\n", 1)[0] for j in jobs}) == 1
+    for j in jobs:
+        payload = json.loads(j["prompt"].rsplit("\n", 1)[1])
+        assert set(payload) == {"game", "instruction", "difficulty", "focus", "actions", "samples", "decisions"}
+        focus = payload["focus"]
+        assert set(focus) == {"chosen", "reports", "stream", "tick", "state"}
+        assert 0 <= focus["chosen"] < len(focus["reports"])
+        assert 1 <= len(payload["samples"]) <= 13
+    counts = Counter((r["trajectory"]["game"], r["label"]) for r in dataset())
+    assert len(counts) == 6 and set(counts.values()) == {48}
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("bank", ["codex", "api"])
-def test_only_validation_evidence_changes(bank: str) -> None:
-    bench = Benchmark(bank)
-    original = [json.loads(x["prompt"].splitlines()[-1]) for x in bench.requests("Pure")]
-    for mode in ("plan", *MODES):
-        requests = list(bench.requests(mode))
-        assert len(requests) == 96
-        for r in requests:
-            payload = json.loads(r["prompt"].splitlines()[-1])
-            for game in GAMES:
-                t = payload[game]
-                assert t["record"] == original[r["batch"]][game]["record"]
-                assert set(t["record"]) == {
-                    "game",
-                    "instruction",
-                    "difficulty",
-                    "outcome",
-                    "decisions",
-                    "samples",
-                    "actions",
-                }
-                assert set(t) == {"record", "validation"}
-                assert 1 <= len(t["record"]["samples"]) <= 13
-                if mode in {"plan", "Pure"}:
-                    assert t["validation"] is None
-                else:
-                    for evidence in t["validation"].values():
-                        assert set(evidence) <= {"wins", "n", "score", "edit"}
-                        assert evidence["n"] == 20
+def test_ties_and_repeated_reports() -> None:
+    assert score([9999.0, -9999.0], [0, 0, 1], 1) == {"action": 0, "p": 0.5}
 
 
 @pytest.mark.unit
-def test_diagnosis_and_repair_are_scored_separately() -> None:
-    b = Benchmark("codex")
-    sample = next(x for x in b.decisions("All4") if x["row"] == 17)
-    assert (sample["correct"], sample["added"], sample["lost"], sample["success"]) == (0, 12, 3, 1)
-    invalid = {0: {g: {"cause": "weights", "repair": "controller"} for g in GAMES}}
-    with pytest.raises(ValueError, match="Unknown diagnosis"):
-        next(b.decisions("H", invalid))
-    assert all(r["correct"] is None for r in b.decisions("DirectH"))
+def test_gain_can_pass_without_recovering_the_action() -> None:
+    table = [3.0, 0.0, 2.0]
+    variants = {"aim": [0, 2], "path": [0, 1], "danger": [0, 2]}
+    result = diagnose(table, [0, 1], 1, variants, list(variants))
+    assert result["best"] == "aim" and result["replay"] == "harness"
+    assert result["trials"]["aim"]["action"] == 0
+    assert diagnose(table, [0, 1], 1, variants, list(variants), result["gain"])["replay"] == "weights"
+    row = {"label": "weights", "target": 1, "after_h": 0, "after_w": 1, "restored_h": 0}
+    assert not success(row, "harness")
+    assert success(row, "weights")
+    assert not success({**row, "label": "none"}, "weights")
 
 
 @pytest.mark.unit
-def test_gate_and_holdout_checks() -> None:
-    b = Benchmark("codex")
-    profile = b.profile(0)
-    key = profile["profile"]
-    split = indexed("seeds.jsonl", "block")[key.rsplit("-", 1)[0]]
-
-    def play(name: str, seeds: list[int], method: str, log: bool) -> list[dict]:
-        assert name == key and not log
-        if seeds == split["val"]:
-            v = profile["validation"][method]
-            return [{"score": v["score"], "win": int(i < v["wins"])} for i in range(20)]
-        if seeds == split["gate"]:
-            return [
-                {"win": w, "score": s}
-                for w, s in zip(profile["gate"][method], profile["gate_score"][method], strict=True)
-            ]
-        assert seeds == split["test"]
-        side = next(k for k, v in profile["locked"].items() if v == method) if method != "current" else "current"
-        return [{"win": w} for w in profile["test"][side]]
-
-    verify_profile(key, profile, split, play)
-    profile["locked"]["weights"] = "GEPA"
-    with pytest.raises(ValueError, match="Selection mismatch"):
-        check_gate(profile)
+@pytest.mark.parametrize("change", [{"part": "none"}, {"flag": "unknown"}, {"extra": 0}, {"third": "path"}])
+def test_invalid_answer(change: dict) -> None:
+    with pytest.raises(ValueError):
+        validate_answer({**ANSWER, **change})
 
 
 @pytest.mark.unit
-def test_issac_reproduces_selected_trajectory() -> None:
-    b = Benchmark("codex")
-    policies = indexed("policies.jsonl.gz", "key")
-    i = next(i for i, r in enumerate(b.rows) if r["trajectory"]["game"] == "issac")
-    profile = b.profile(i)
-    for m in ("current", "clean", "Meta", "SFT", "GEPA"):
-        args = arguments(profile["profile"], m, profile["edits"], policies, "fit")
-        episode = issac.run(b.index[i]["seed"], log=True, **args)
-        if m == "current":
-            assert episode["trace"] == b.rows[i]["trajectory"]["trace"]
-        elif m == "clean":
-            assert episode["win"] == 1
+def test_state_and_prefix_must_match() -> None:
+    row = {"win": 1, "trace": [[0, [1, 2], 0, []], [0, [1, 2], 0, []]], "state_key": "a"}
+    with pytest.raises(ValueError, match="State mismatch"):
+        replay.align({**row, "state_key": "b"}, row, 1, True)
+    with pytest.raises(ValueError, match="Earlier divergence"):
+        replay.align({**row, "trace": [[0, [1, 2], 1, []]]}, row, 1, True)
+
+
+@pytest.mark.unit
+def test_issac_motion_and_shooting_share_a_state() -> None:
+    meta = records(DATA / "index.jsonl")
+    events = records(DATA / "events.jsonl")
+    rows = dataset()
+    i = next(i for i, m in enumerate(meta) if m["profile"].startswith("issac") and len(events[i]["original"]) == 5)
+    m = meta[i]
+    _, hard, family, side = m["profile"].split("-")
+    weights = indexed("policies.jsonl.gz", "key")[replay.policy(m["profile"])]["table"]
+
+    def inspect(at: int) -> dict:
+        return issac.run(m["seed"], int(hard), int(family) if side == "a" else 0, 0, weights, log=True, inspect_at=at)
+
+    shot = inspect(m["at"])
+    move = inspect(m["at"] - 1)
+    assert shot["trace"] == move["trace"] == rows[i]["trajectory"]["trace"]
+    assert shot["state_key"] == move["state_key"] == events[i]["state_key"]
+    assert shot["variants"] == events[i]["variants"]
+    assert len(move["variants"]["aim"]) == 9
+    with pytest.raises(ValueError, match="nonnegative"):
+        inspect(-1)
 
 
 @pytest.mark.functional
-def test_custom_answers_round_trip(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    b = Benchmark("api")
-    answers = tmp_path / "answers.jsonl"
-
-    def write(mode: str) -> None:
-        answers.write_text(
-            "".join(encode({"batch": r["batch"], "answer": r["votes"][mode]}) + "\n" for r in b.batches)
-        )
-
-    write("plan")
-    main(["requests", "--mode", "Full", "--bank", "api", "--plans", str(answers)])
-    assert [json.loads(r) for r in capsys.readouterr().out.splitlines()] == list(b.requests("Full"))
-    write("Adaptive")
-    main(["score", "--bank", "api", "--answers", str(answers)])
-    score = json.loads(capsys.readouterr().out)
-    assert (score["correct"], score["wins"], score["success"]) == (98, 2995, 58)
-    answers.write_text(answers.read_text() * 2)
-    with pytest.raises(ValueError, match="96 batches"):
-        predictions(answers)
-
-
-@pytest.mark.functional
-@pytest.mark.parametrize(("bank", "expected"), [("codex", (134, 4415, 91, 17)), ("api", (98, 2995, 58, 22))])
-def test_results(bank: str, expected: tuple[int, ...], capsys: pytest.CaptureFixture[str]) -> None:
-    main(["verify", "--bank", bank])
-    assert "1152 judgments" in capsys.readouterr().out
-    main(["results", "--bank", bank])
-    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    row = next(r for r in rows if r["game"] == "both" and r["method"] == "Adaptive")
-    assert tuple(row[k] for k in ("correct", "wins", "success", "escalated_profiles")) == expected
-    assert all(x["cases"] == 96 for x in rows if x["game"] != "both")
-
-
-@pytest.mark.functional
-def test_judge_resumes_and_sends_no_labels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from scripts.system2.game_diagnosis import judge
-    from scripts.system2.game_diagnosis.benchmark import GAMES
-
+def test_live_adapter_and_offline_scoring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     from honing.core import ChatReply
 
     calls = []
@@ -155,25 +101,39 @@ def test_judge_resumes_and_sends_no_labels(tmp_path: Path, monkeypatch: pytest.M
     class Fake:
         def complete(self, messages, **kwargs):
             calls.append(messages[1].content)
-            reply = {g: {"cause": "weights", "repair": "harness", "confidence": 0.7, "reason": "Test."} for g in GAMES}
-            return ChatReply(encode(reply), 123, 45)
+            return ChatReply(encode(ANSWER), 123, 45)
 
     monkeypatch.setattr(judge, "LiteLLMChatModel", lambda *args, **kwargs: Fake())
     out = tmp_path / "answers.jsonl"
     cmd = ["--model", "fake", "--out", str(out)]
     judge.main(cmd)
     judge.main(cmd)
-    assert len(calls) == 96
-    assert all('"label"' not in s and '"test"' not in s for s in calls)
-    assert len(predictions(out)) == 96
+    assert len(calls) == 288
+    main(["score", "--answers", str(out)])
+    scores = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert scores[0]["fixed"] == scores[0]["weights_fixed"] == 96
+    assert scores[0]["flagged_fixed"] == scores[0]["false_flags"] == 0
+    assert scores[1]["compensated"] <= scores[1]["weights_fixed"]
     with pytest.raises(ValueError, match="different model"):
-        judge.main([*cmd, "--mode", "Pure"])
+        judge.main([*cmd, "--model", "different"])
+    out.write_text("".join(reversed(out.read_text().splitlines(True))))
+    with pytest.raises(ValueError, match="reordered"):
+        main(["score", "--answers", str(out)])
+    out.write_text("")
+    with pytest.raises(ValueError, match="one answer"):
+        main(["score", "--answers", str(out)])
+
+
+@pytest.mark.functional
+def test_cli_exports_blind_prompts(capsys: pytest.CaptureFixture[str]) -> None:
+    main(["requests"])
+    assert [json.loads(s) for s in capsys.readouterr().out.splitlines()] == requests()
+    with pytest.raises(SystemExit):
+        main(["score"])
 
 
 @pytest.mark.integration
 def test_rebuild_with_native_engines(capsys: pytest.CaptureFixture[str]) -> None:
-    import shutil
-
     if not shutil.which("node"):
         pytest.skip("Tank War needs Node.js")
     main(["build"])
@@ -183,26 +143,41 @@ def test_rebuild_with_native_engines(capsys: pytest.CaptureFixture[str]) -> None
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(("bank", "expected"), [("codex", 2600), ("api", 2800)])
-def test_adaptive_probe_count_and_results(bank: str, expected: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    from contextlib import contextmanager
+def test_cluster_interval_preserves_pairs() -> None:
+    from scripts.system2.game_diagnosis.interval import comparison
 
-    from scripts.system2.game_diagnosis import replay
-    from scripts.system2.game_diagnosis.benchmark import DATA, records
+    rows = [
+        {
+            "seed": s,
+            "game": "tank",
+            "record": "harness",
+            "replay": "weights",
+            "label": label,
+            "target": 0,
+            "after_h": 1,
+            "after_w": int(label == "harness"),
+        }
+        for label in ("harness", "weights")
+        for s in range(3)
+    ]
+    report = comparison(rows, "tank", 100)
+    assert report["gained"] == 3 and report["lost"] == 0
+    assert report["delta"] == report["lower"] == report["upper"] == 0.5
+    with pytest.raises(ValueError, match="paired"):
+        comparison(rows[:-1], "tank")
 
-    benchmark = Benchmark(bank)
-    assert list(benchmark.summary()) == records(DATA.parent / "results" / f"{bank}.jsonl")
 
-    @contextmanager
-    def fake_engine(game, profiles, policies):
-        def play(profile, seeds, method, log):
-            assert profile.startswith(game)
-            v = profiles[profile]["validation"]
-            if method in {"SFT", "GRPO"}:
-                assert escalate(v)
-            return [{"win": int(i < v[method]["wins"])} for i, _ in enumerate(seeds)]
-
-        yield play
-
-    monkeypatch.setattr(replay, "engine", fake_engine)
-    assert replay.adaptive_validation(bank) == expected
+@pytest.mark.functional
+@pytest.mark.parametrize("bank", ["codex", "api"])
+def test_reproduce_published_scores(bank: str, capsys: pytest.CaptureFixture[str]) -> None:
+    main(["verify", "--bank", bank])
+    assert "288 judgments" in capsys.readouterr().out
+    main(["decisions", "--bank", bank])
+    cases = [json.loads(s) for s in capsys.readouterr().out.splitlines()]
+    assert len(cases) == 288
+    assert all(len(row["trials"]) == 3 for row in cases)
+    assert all((row["after_w"] == row["target"]) == (row["label"] != "harness") for row in cases)
+    main(["interval", "--bank", bank])
+    report = [json.loads(s) for s in capsys.readouterr().out.splitlines()]
+    assert [r["seeds"] for r in report] == [96, 48, 48]
+    assert report[0]["gained"] == report[1]["gained"] + report[2]["gained"]

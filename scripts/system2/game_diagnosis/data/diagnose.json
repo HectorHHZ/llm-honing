@@ -1,74 +1,57 @@
 {
   "type": "object",
   "properties": {
-    "tank": {
-      "type": "object",
-      "properties": {
-        "cause": {
-          "type": "string",
-          "enum": [
-            "harness",
-            "weights"
-          ]
-        },
-        "repair": {
-          "type": "string",
-          "enum": [
-            "harness",
-            "weights"
-          ]
-        },
-        "confidence": {
-          "type": "number"
-        },
-        "reason": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "cause",
-        "repair",
-        "confidence",
-        "reason"
-      ],
-      "additionalProperties": false
+    "flag": {
+      "type": "string",
+      "enum": [
+        "yes",
+        "no"
+      ]
     },
-    "issac": {
-      "type": "object",
-      "properties": {
-        "cause": {
-          "type": "string",
-          "enum": [
-            "harness",
-            "weights"
-          ]
-        },
-        "repair": {
-          "type": "string",
-          "enum": [
-            "harness",
-            "weights"
-          ]
-        },
-        "confidence": {
-          "type": "number"
-        },
-        "reason": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "cause",
-        "repair",
-        "confidence",
-        "reason"
-      ],
-      "additionalProperties": false
+    "part": {
+      "type": "string",
+      "enum": [
+        "harness",
+        "weights"
+      ]
+    },
+    "first": {
+      "type": "string",
+      "enum": [
+        "path",
+        "aim",
+        "danger",
+        "risk_first",
+        "safety"
+      ]
+    },
+    "second": {
+      "type": "string",
+      "enum": [
+        "path",
+        "aim",
+        "danger",
+        "risk_first",
+        "safety"
+      ]
+    },
+    "third": {
+      "type": "string",
+      "enum": [
+        "path",
+        "aim",
+        "danger",
+        "risk_first",
+        "safety"
+      ]
     }
   },
   "required": [
-    "tank",
-    "issac"
+    "flag",
+    "part",
+    "first",
+    "second",
+    "third"
   ],
   "additionalProperties": false
 }
