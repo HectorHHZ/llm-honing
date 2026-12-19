@@ -1,0 +1,74 @@
+{
+  "type": "object",
+  "properties": {
+    "tank": {
+      "type": "object",
+      "properties": {
+        "cause": {
+          "type": "string",
+          "enum": [
+            "harness",
+            "weights"
+          ]
+        },
+        "repair": {
+          "type": "string",
+          "enum": [
+            "harness",
+            "weights"
+          ]
+        },
+        "confidence": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cause",
+        "repair",
+        "confidence",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "issac": {
+      "type": "object",
+      "properties": {
+        "cause": {
+          "type": "string",
+          "enum": [
+            "harness",
+            "weights"
+          ]
+        },
+        "repair": {
+          "type": "string",
+          "enum": [
+            "harness",
+            "weights"
+          ]
+        },
+        "confidence": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cause",
+        "repair",
+        "confidence",
+        "reason"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "tank",
+    "issac"
+  ],
+  "additionalProperties": false
+}
