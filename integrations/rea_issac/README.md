@@ -16,6 +16,10 @@ resource extractor; a few factual XML values inform the simulation. Room
 layouts, combat behavior, physics, timing, items and all graphics are independent
 implementations. See [ANALYSIS.md](ANALYSIS.md) for the source and scope of that work.
 
+[Where do the first three hearts come from?](walkthrough/README.md) follows
+the starting health value from the extractor investigation to a recorded
+agent run and its replay.
+
 ## Research scope
 
 Primary category: **Roguelikes**. Capability tags: room navigation, combat, resource use.
