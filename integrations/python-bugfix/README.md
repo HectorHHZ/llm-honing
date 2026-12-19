@@ -64,6 +64,12 @@ grader's files or processes. Build its image with
 `docker build -t honing-python-bugfix-grader -f integrations/python-bugfix/grader.Dockerfile integrations/python-bugfix`,
 and give the grader `"sandbox": {"docker": {"image": "honing-python-bugfix-grader"}}` in an e2e config.
 
+On a machine with no Docker, such as a cluster node, `LandlockGrading`
+(`honing/backends/landlock/grading.py`) keeps the agent's code from the grader's files and
+processes with landlock and seccomp instead of a container, with the gaps its module
+docstring lists: `"sandbox": {"landlock": {}}`. It needs
+Linux with landlock ABI 6 (Linux 6.12) and a `python3` in `/usr`.
+
 ## Adding a task
 
 Add `tasks/<task_id>/workspace/`, `tasks/<task_id>/reference/` and
