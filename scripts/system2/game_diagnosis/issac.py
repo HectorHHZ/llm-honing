@@ -282,6 +282,16 @@ def _score(game: Engine) -> float:
     )
 
 
+def _override(i: int, j: int, steps: int, has_shot: bool, at: int | None, target: int | None) -> tuple[int, int]:
+    """Intervene on one stream. Preserve any other decision in the same tick."""
+    if target is not None:
+        if at == steps:
+            return target, j
+        if has_shot and at == steps + 1:
+            return i, target
+    return i, j
+
+
 def run(
     seed: int,
     hard: int,
@@ -292,6 +302,7 @@ def run(
     explore: float = 0.0,
     rng: int = 0,
     inspect_at: int | None = None,
+    override: int | None = None,
 ) -> dict[str, object]:
     """Play one dungeon. Each combat action includes a move and a separate shot decision.
 
@@ -332,6 +343,7 @@ def run(
             inspection = {"state_key": game.digest(), "variants": variants}
         i = _select(ids, table, explore, rnd)
         j = _select(shots, table, explore, rnd) if shots else 0
+        i, j = _override(i, j, steps, bool(shots), inspect_at, override)
         steps += 1 + int(bool(shots))
         if log:
             public: list[object] = [

@@ -155,3 +155,80 @@ system message. The original runs used structured outputs. Reruns can give diffe
 ```sh
 python -m scripts.system2.game_diagnosis.judge --model "$MODEL" --api-key-env MODEL_KEY --out answers.jsonl
 ```
+
+## Matched reference and full-game evaluation
+
+The second study reuses all 288 rows. At the first divergence it adds one action index
+from a winning trajectory to the prompt. There are no intervention hints. This setting
+assumes that a reviewer has supplied a focal decision and a valid alternative. Other
+choices may also win. Both judges see the same prompts. Each judge supplies one component
+and three edits. All paired rules use its same three edits, in the same order.
+
+| Rule in the case export | How to select and apply an intervention |
+| --- | --- |
+| `first` | Use the LLM's component and its first harness edit if applicable. This is the pure prompt baseline. |
+| `direct` | Use the LLM's component. For harness, use the proposal with highest reference probability. |
+| `prob` | Use the best harness proposal if the probability gain exceeds 0.05. Otherwise use SFT. |
+| `rank` | Use the proposal with the best reference rank if it improves that rank. Otherwise use SFT. |
+| `top1` | Use a proposal if it makes the reference action first. Otherwise use SFT. |
+| `base`, `always_sft` | Keep the original faulty policy or always use the trained head. |
+
+For ties in rank use the highest target probability, then proposal order. Ties in policy scores
+go to the first candidate. The provided `comparison/rollouts.jsonl` contains the fixed score
+table after a previously trained SFT update for each of 32 profiles. Each table has 420 entries.
+The tables were verified against the original scores plus the projection of the learned update.
+All rules use the same SFT intervention for a given profile. Training seeds are separate.
+The diagnosis pipeline does not see the profiles, outcomes, interventions or original head.
+
+The `local` count measures exact reference recovery at the supplied state after applying the
+selected edit or trained head. The `oracle` sensitivity check substitutes the original head for
+SFT. Top-1 tests the local scoring criterion directly, so a higher local count alone gives
+limited evidence. The evaluator separately deploys the selected change from the first frame
+and records a win on the original seed (`original`) and wins on 32 new seeds (`new`).
+Within each game, two difficulty levels and four intervention families give eight blocks.
+Each block shares its 32 new scenarios across six original seeds and two intervention types.
+This gives 512 distinct scenarios. The 6,144 recommendation–scenario pairs per method reuse
+outcomes. Report the mean of the 16 block win rates. For a paired 95% interval, resample
+blocks within each game 10,000 times. For local recovery and original wins resample the 48
+original seeds per game with both interventions together. Results are conditional on these
+selected failure cases, fault families, SFT updates and single sets of model answers.
+
+The `blind` rows reuse the original proposals. `fixed_direct` substitutes only the new
+component recommendation. These rows still use the reference in the harness evaluator.
+For an additional sensitivity test, a separate action request includes the current reports,
+public state and up to four earlier decisions. It omits the chosen action, reference,
+outcome and future. The `pred_*` rules use this prediction with the old proposals and skip
+intervention if it equals the current action. The evaluator always scores against the original
+reference. The location is still supplied. A disagreement on a control is a false flag.
+The 287 distinct matched prompts and 140 distinct prediction prompts are reused across
+identical inputs. A second model can supply predictions with `--other-labels`.
+
+Run from the repository root. These commands use the saved model answers.
+
+```sh
+bench=scripts.system2.game_diagnosis
+for bank in codex api; do
+  python -m "$bench.ablation" verify --bank "$bank"
+  python -m "$bench.ablation" cases --bank "$bank" > "$bank-cases.jsonl"
+  python -m "$bench.ablation" results --bank "$bank"
+  python -m "$bench.paired" --bank "$bank" --method prob --baseline direct
+  python -m "$bench.paired" --bank "$bank" --method top1 --baseline prob
+done
+python -m "$bench.ablation" requests > model-inputs.jsonl
+python -m "$bench.ablation" replay
+python -m "$bench.one_step"
+```
+
+The last two commands need Node.js. The replay verifies 8,512 complete games
+(32 profiles × 38 seeds × 7 policies). The single-action control forces the reference
+at the supplied decision once and then resumes the original faulty policy. It wins 28/96
+Tank War games and 5/96 REA-Issac games. To use another judge, send only each exported
+prompt and schema. Join the responses by key using the format in `comparison/codex.answers.jsonl`.
+Pass the resulting file with `--answers` to `ablation cases`. The blind comparisons continue
+to use the original bank unless its blind responses are also replaced.
+
+Native comparison requires exact state equality within each pair. Cross-platform replay
+accepts the pinned ordered digest sequences observed on arm64 macOS and x86 Linux, since
+trigonometric results differ in the last bits. Only the two equivalent Tank War heading
+representations of 180 degrees are normalized. All actions, reports, variants and outcomes
+must still match. A new platform with a different state digest will fail closed.

@@ -6,10 +6,10 @@ import argparse
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from .benchmark import DATA, GAMES, Record, dataset, encode, records, requests, require
+from .benchmark import GAMES, Record, dataset, encode, requests
 from .interval import comparison
 from .pipeline import RESULTS, decisions, summary, verify
-from .replay import rebuild
+from .replay import rebuild, validate_replay
 
 
 def emit(rows: Iterable[Record]) -> None:
@@ -30,9 +30,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.action == "dataset":
         emit(dataset())
     elif args.action == "build":
-        rows, events = rebuild()
-        require(rows == dataset() and events == records(DATA / "events.jsonl"), "Native replay mismatch")
-        emit(rows)
+        emit(validate_replay(*rebuild()))
     elif args.action == "requests":
         emit(requests())
     elif args.action == "verify":

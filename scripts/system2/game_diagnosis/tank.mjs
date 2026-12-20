@@ -367,6 +367,7 @@ export function run(
         explore = 0,
         rng: rollSeed = 0,
         inspect_at: inspectAt,
+        override,
     },
 ) {
     const game = new Game(seed);
@@ -410,7 +411,10 @@ export function run(
             }
             nearest = min(nearest, distance(game.tanks[0], game.tanks[1]));
             if (own.visible) visibleSteps++;
-            const index = choose(own.codes, table, explore, random);
+            const index =
+                steps === inspectAt && override !== undefined
+                    ? override
+                    : choose(own.codes, table, explore, random);
             if (log)
                 trace.push([
                     tick,

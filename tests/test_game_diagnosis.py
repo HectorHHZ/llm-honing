@@ -181,3 +181,108 @@ def test_reproduce_published_scores(bank: str, capsys: pytest.CaptureFixture[str
     report = [json.loads(s) for s in capsys.readouterr().out.splitlines()]
     assert [r["seeds"] for r in report] == [96, 48, 48]
     assert report[0]["gained"] == report[1]["gained"] + report[2]["gained"]
+
+
+@pytest.mark.unit
+def test_matched_rules_and_ties() -> None:
+    from scripts.system2.game_diagnosis.ablation import measure, rules
+
+    assert measure([999.0, 999.0], 1) == {"action": 0, "rank": 2, "p": 0.5}
+    values = {"current": [2, 1, 0], "path": [2, 1, 0], "aim": [1, 0, 0.9], "danger": [1, 0, 0.9]}
+    chosen = rules(values, 2, {**ANSWER, "part": "harness"})
+    assert chosen == {"first": "path", "direct": "aim", "prob": "aim", "rank": "aim", "top1": "sft"}
+    values.update(current=[1, 0, 0.999], danger=[1, 0, 1.001])
+    selected = rules(values, 2, ANSWER)
+    assert selected["direct"] == selected["prob"] == "sft"
+    assert selected["top1"] == selected["rank"] == "danger"
+
+
+@pytest.mark.unit
+def test_predecision_inputs() -> None:
+    from scripts.system2.game_diagnosis.ablation import prompts
+
+    tasks, mapping = prompts()
+    assert len(mapping) == 288 and len(tasks) == 427
+    for pair in mapping:
+        prompt = tasks[pair["labeler"]]["prompt"]
+        obs = json.loads(prompt.splitlines()[-1])
+        assert set(obs) == {"difficulty", "instruction", "prior", "focus"}
+        assert set(obs["focus"]) == {"reports", "stream", "tick", "state"}
+        assert all(x[0] < obs["focus"]["tick"] for x in obs["prior"])
+        assert "Reference action" in tasks[pair["matched"]]["prompt"]
+
+
+@pytest.mark.functional
+@pytest.mark.parametrize("bank", ["codex", "api"])
+def test_paired_rollouts(bank: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from scripts.system2.game_diagnosis import ablation
+
+    monkeypatch.setattr("sys.argv", ["ablation", "verify", "--bank", bank])
+    ablation.main()
+    assert "512 new scenarios" in capsys.readouterr().out
+    trials = ablation.rollout_bank(ablation.ROOT / "rollouts.jsonl")
+    name, trial = next(iter(trials.items()))
+    active = indexed("policies.jsonl.gz", "key")[replay.policy(name)]["table"]
+    expected = iter(trial["wins"].values())
+
+    def play(args: dict) -> list[dict]:
+        assert len(args["table"]) == 420
+        return [{"win": win} for win in next(expected)]
+
+    assert ablation.replay_profile(play, name, active, trial) == 266
+    rows = records(ablation.ROOT / "one_step.jsonl")
+    assert len({x["batch"] for x in rows}) == 192
+    assert sum(r["win"] for r in rows) == 33
+
+
+@pytest.mark.unit
+def test_bounds_on_native_drift() -> None:
+    rows, events = dataset(), records(DATA / "events.jsonl")
+    state = rows[43]["trajectory"]["trace"][0][3]
+    state[2] = -180
+    assert replay.validate_replay(rows, events) == rows
+    state[2] = -179
+    with pytest.raises(ValueError, match="Native replay mismatch"):
+        replay.validate_replay(rows, events)
+    events[0]["state_key"] = "f" * 64
+    with pytest.raises(ValueError, match="Native state digest mismatch"):
+        replay.validate_replay(rows, events)
+
+
+@pytest.mark.unit
+def test_new_scenarios_stay_in_their_block() -> None:
+    from scripts.system2.game_diagnosis.paired import interval
+
+    rows = [
+        {
+            "batch": i,
+            "method": m,
+            "game": "tank",
+            "seed": i // 2,
+            "block": str(i // 12),
+            "new": 32 * int(m == "a" and i < 12),
+        }
+        for m in ("a", "b")
+        for i in range(24)
+    ]
+    result = interval(rows, "tank", "a", "b", "new", 200)
+    assert result["groups"] == 2 and result["delta"] == 0.5
+    assert (result["lower"], result["upper"]) == (0, 1)
+    with pytest.raises(ValueError, match="Missing paired"):
+        interval(rows[1:], "tank", "a", "b", "new", 200)
+
+
+@pytest.mark.integration
+def test_single_override_in_both_engines() -> None:
+    from scripts.system2.game_diagnosis import ablation, one_step
+
+    if not shutil.which("node"):
+        pytest.skip("Tank War needs Node.js")
+    assert one_step.evaluate() == records(ablation.ROOT / "one_step.jsonl")
+
+
+@pytest.mark.unit
+def test_shot_override_keeps_move() -> None:
+    assert issac._override(1, 2, 4, True, 5, 0) == (1, 0)
+    assert issac._override(1, 2, 4, False, 5, 0) == (1, 2)
+    assert issac._override(1, 2, 4, True, 4, 0) == (0, 2)
