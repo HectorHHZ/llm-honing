@@ -97,7 +97,7 @@ def sample(game: str, row: list) -> list:
     ]
 
 
-def view(t: Record, at: int) -> Record:
+def view(t: Record, at: int | None) -> Record:
     """Keep all actions. Sample at most thirteen combat observations in time order."""
     game = t["game"]
     trace = t["trace"]
@@ -107,20 +107,24 @@ def view(t: Record, at: int) -> Record:
         sequences[name].append(chr(65 + action))
     combat = [r for r in trace if game == "tank" or r[3][4] > 0] or trace
     indices = sorted({i * (len(combat) - 1) // 12 for i in range(13)})
-    row = trace[at]
-    name, action = stream(game, row)
-    focus = {
-        "tick": row[0],
-        "stream": name,
-        "chosen": action,
-        "reports": ["".join(map(str, FEATURES[x])) for x in row[1]],
-        "state": row[3][: 11 if game == "tank" else 9],
-    }
+    if at is None:
+        detail = {"outcome": t["outcome"]}
+    else:
+        row = trace[at]
+        name, action = stream(game, row)
+        focus = {
+            "tick": row[0],
+            "stream": name,
+            "chosen": action,
+            "reports": ["".join(map(str, FEATURES[x])) for x in row[1]],
+            "state": row[3][: 11 if game == "tank" else 9],
+        }
+        detail = {"focus": focus}
     return {
         "game": game,
         "instruction": TASK[game],
         "difficulty": t["hard"],
-        "focus": focus,
+        **detail,
         "decisions": len(trace),
         "samples": [sample(game, combat[i]) for i in indices],
         "actions": {name: actions(seq) for name, seq in sequences.items() if seq},

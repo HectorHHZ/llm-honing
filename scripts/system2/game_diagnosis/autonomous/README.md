@@ -1,0 +1,89 @@
+# Autonomous diagnosis in Tank War and REA-Issac
+
+The judge identifies the component that changed in a failed game. It can ask for one
+temporary probe per turn or return `harness` or `weights` immediately. The evaluator
+scores that label. It never deploys a repair.
+
+| Method | Available probes | Tank War /96 | REA-Issac /96 | Correct /192 | Accuracy | Probes | Codex requests | Tokens |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pure | None | 78 | 50 | 128 | 66.67% | 0 | 96 | 1,267,395 |
+| H | GEPA, Meta-Harness | 84 | 69 | 153 | 79.69% | 200 | 249 | 3,236,514 |
+| W | Local SFT, Local GRPO, WSP | 74 | 66 | 140 | 72.92% | 262 | 291 | 3,789,440 |
+| Full | All five | 79 | 77 | 156 | 81.25% | 368 | 361 | 4,702,466 |
+
+Full gained eight correct decisions over H in REA-Issac and lost five in Tank War.
+The combined difference was 1.56 percentage points. The paired 95% interval spans
+−8.85 to +11.46 points. The data do not establish an advantage over H. Full used
+168 more probes. It stopped without a probe in 46 cases and left tools unused in 163.
+The intervals in [summary.csv](data/summary.csv) use 10,000 paired bootstrap samples.
+Each sample draws eight difficulty and fault-family blocks per game with replacement.
+Each block keeps both components and all six matched seeds together.
+
+## Reproduce the study
+
+From the repository root, run the following offline commands with Python 3.10 or later.
+The second command also needs Node.js and runs 3,840 game episodes.
+
+```sh
+bench=scripts.system2.game_diagnosis.autonomous
+python -m "$bench" verify
+python -m "$bench" validate
+```
+
+- `verify` rebuilds the requests from the original trajectories and the recorded choices.
+  It checks 997 prompt, schema and model digests, then checks 768 predictions and probe
+  paths against [decisions.csv](data/decisions.csv). It compares the measured token
+  and request counts with [cost.csv](data/cost.csv).
+- `validate` replays 32 policy configurations. It checks wins and mean scores against
+  [catalog.json](data/catalog.json) for the current policy and five independent probes.
+  All six evaluations use the same 20 validation seeds per configuration.
+  `validation.json.gz` stores the seeds, Meta edits and temporary score tables.
+  This command uses the frozen probe outputs. It does not retrain the heads.
+
+## What the judge sees
+
+The [pair list](data/pairs.json) uses one-based rows in the original 288-episode
+dataset. The 96 winning controls are excluded. Each game has 48 failures per component.
+Each batch pairs independently shuffled games. The judge sees the same [instructions](data/prompt.txt),
+all actions, the outcome and up to 13 sampled observations per game. The evaluator
+withholds the row, label, profile, seed, failure location and winning reference.
+The two games share a request until one finishes, so their answers could interact.
+
+Each turn shows only active games. A probe reveals the baseline and all requested
+results for that game. The probe leaves the current policy intact. A tool can run once
+per game. The menu order stays fixed after removing used tools. The judge can choose
+either component after any probe. Exhausting the menu forces a label.
+
+GEPA changes report wording. Meta-Harness changes a feature calculation. For the weight
+probes, the simulator varies one action at a training state and resumes the current
+policy. Local SFT fits improved actions. Local GRPO uses relative returns over the legal
+actions. WSP adds one direction from the feature differences between improved and original
+actions. All three change only the scoring head.
+
+## Run a new judge
+
+The optional command below uses a signed-in Codex CLI and consumes quota. It writes a
+new JSONL file with responses, usage and decisions. Select a model available to the
+account. The recorded model was `gpt-6.2-sol`. One batch is the default. Use
+`--batches 96` for a full method.
+
+```sh
+python -m scripts.system2.game_diagnosis.autonomous live --method Full --model gpt-6.2-sol --out trial.jsonl
+```
+
+The CLI starts each request in an empty temporary directory. Keep the evaluator files
+outside the judge context. For another judge, pass a callback to `pipeline.diagnose`.
+The callback receives the prompt and JSON schema and returns one action per active game.
+
+## Cost and scope
+
+The recorded run reused validation results. Probe counts measure requests for evidence.
+The tokens include cached input and output. Reasoning tokens are part of the output.
+The `shared_` and `per_case_` fields in the cost table estimate the work to regenerate
+evidence with and without reuse across cases. They are separate from the observed
+Codex usage. The study recorded no dollar charge information.
+
+[Round counts](data/rounds.csv) and [paths](data/paths.csv) describe stopping behavior.
+[Earlier fixed probes](data/versus_fixed.csv) used a different prompt and probe plan.
+Only the earlier final classification batches appear in that table. The change in
+accuracy cannot be attributed to stopping alone.

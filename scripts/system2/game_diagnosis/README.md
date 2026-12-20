@@ -1,5 +1,10 @@
 # Which component should change after a game decision?
 
+[Autonomous diagnosis](autonomous/README.md) compares Pure, H, W and Full on 192 failed games.
+It includes the recorded Codex requests, probe choices, accuracy and costs.
+
+## Earlier fixed-state comparison
+
 This benchmark compares two ways to recommend a change to a NanoJev policy. Both methods
 start with the same model response for each episode. **Record only** uses its component
 recommendation. **Replay** tests three temporary harness edits at one labeled decision and
