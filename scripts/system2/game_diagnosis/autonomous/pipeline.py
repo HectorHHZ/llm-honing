@@ -43,26 +43,53 @@ def batches() -> Iterator[Record]:
         yield batch
 
 
-def request(method: str, number: int, batch: Record, history: Record, catalog: Record) -> tuple[str, Record]:
+def request(
+    method: str,
+    number: int,
+    batch: Record,
+    history: Record,
+    catalog: Record,
+    *,
+    pilot_prompt: str | None = None,
+    cap: int = 5,
+    exclude: tuple[str, ...] = (),
+) -> tuple[str, Record]:
     payload, properties = {}, {}
     for game, seen in history.items():
         menu = list(TOOLS)
-        random.Random(23450 + number * 2 + GAMES.index(game)).shuffle(menu)
-        remaining = [t for t in menu if t in METHODS[method] and t not in seen]
+        seed = 23450 + number * 2 + GAMES.index(game) if pilot_prompt is None else 14450 + 4 * number + ord(game)
+        random.Random(seed).shuffle(menu)
+        remaining = [
+            t for t in menu if t in METHODS[method] and t not in seen and t not in exclude and len(seen) < cap
+        ]
         bank = catalog[batch[game]["profile"]]
         evidence = {t: bank[t] for t in ["current", *seen]} if seen else None
         payload[game] = {"record": batch[game]["record"], "validation": evidence, "remaining": remaining}
         properties[game] = {"type": "string", "enum": [*SIDES, *remaining]}
     schema = {"type": "object", "properties": properties, "required": list(payload), "additionalProperties": False}
-    return (HERE / "prompt.txt").read_text(encoding="utf8") + encode(payload), schema
+    prefix = (HERE / "prompt.txt").read_text(encoding="utf8") if pilot_prompt is None else pilot_prompt
+    return prefix + encode(payload), schema
 
 
-def diagnose(method: str, number: int, batch: Record, catalog: Record, judge: Judge) -> list[Record]:
+def diagnose(
+    method: str,
+    number: int,
+    batch: Record,
+    catalog: Record,
+    judge: Judge,
+    *,
+    pilot_prompt: str | None = None,
+    cap: int = 5,
+    exclude: tuple[str, ...] = (),
+) -> list[Record]:
     """The callback only gets the prompt and response schema. A label ends the game."""
-    history: dict[str, list[str]] = {g: [] for g in GAMES}
+    require(0 <= cap <= len(TOOLS) and set(exclude) <= set(TOOLS), "Invalid probe budget")
+    history: dict[str, list[str]] = {g: [] for g in batch}
     results = []
     while history:
-        prompt, schema = request(method, number, batch, history, catalog)
+        prompt, schema = request(
+            method, number, batch, history, catalog, pilot_prompt=pilot_prompt, cap=cap, exclude=exclude
+        )
         options = {g: prop["enum"].copy() for g, prop in schema["properties"].items()}
         answer = judge(prompt, schema)
         require(isinstance(answer, dict) and answer.keys() == history.keys(), "Expected all active games only")

@@ -87,3 +87,49 @@ Codex usage. The study recorded no dollar charge information.
 [Earlier fixed probes](data/versus_fixed.csv) used a different prompt and probe plan.
 Only the earlier final classification batches appear in that table. The change in
 accuracy cannot be attributed to stopping alone.
+
+## One round of scheduling
+
+The scheduler runs after the judge returns its final label. A harness label selects
+Meta-Harness. A weights label selects GRPO if at least two of ten training episodes
+succeeded. Otherwise, it selects distillation from Codex action labels. The pilot
+uses a 20% threshold. Each candidate changes one component. The scheduler keeps the
+candidate only if it wins more games than the current policy on 20 paired gate seeds.
+A tie keeps the current policy. Another 20 seeds measure the resulting policy.
+
+Run the recorded study offline from the repository root.
+
+```sh
+bench=scripts.system2.game_diagnosis.autonomous
+python -m "$bench" schedule
+python -m "$bench" pilot scripts/system2/game_diagnosis/autonomous/data/frost.json.gz
+```
+
+Add `--schedule` to `live` to apply the same recorded candidates and paired outcomes
+to fresh diagnoses. The live command uses Codex quota. The `step` function in
+[schedule.py](schedule.py) accepts callbacks to propose and evaluate new candidates.
+Use a separate validation set for diagnosis and keep test outcomes out of both callbacks.
+
+| Diagnosis | Meta-Harness | Distillation | GRPO | Accepted /192 | Improved | Regressed | Held-out wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pure | 88 | 47 | 57 | 82 | 71 | 6 | 37.08% |
+| H | 105 | 39 | 48 | 100 | 94 | 5 | 47.55% |
+| W | 100 | 38 | 54 | 86 | 81 | 5 | 40.42% |
+| Full | 100 | 43 | 49 | 96 | 92 | 4 | 46.80% |
+
+All arms started at 21.25%. Six failed episodes share a policy and the same gate
+and test outcomes. These rates weight each diagnosis equally. The 32 policies
+share 16 blocks of test seeds. A correct label need not lead to the best repair.
+
+## Additional game pilots
+
+The `pilot` command reads a single compressed study file. It checks the request
+digests, probe win counts and seed splits before it reports diagnosis and deployment
+results. The [public study](https://huggingface.co/datasets/jayzou3773/NanoJev-Game-Diagnosis-v6)
+contains additional games under `extensions/v7`. Keep these tasks separate from
+the two-game study. They use different goals and batch up to four records from one
+game. The example contains 24 matched failures from Frost Circuit.
+
+Use `cap` in `diagnose` to limit the number of probes for each record. The judge
+learns that the cap has been reached when the menu becomes empty. Use `exclude`
+to remove specific tools from the menu from the first turn.

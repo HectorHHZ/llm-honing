@@ -103,3 +103,76 @@ def test_live_cli_with_fake_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     call, batch = map(json.loads, out.read_text().splitlines())
     assert call["usage"]["input_tokens"] == 15
     assert len(batch["decisions"]) == 2
+
+
+@pytest.mark.unit
+def test_scheduler_threshold_rejection_and_rollback() -> None:
+    from scripts.system2.game_diagnosis.autonomous.schedule import Release, select, step
+
+    current = Release("h", "w")
+    assert select("weights", [1, 0, 0, 0, 0]) == "GRPO"
+    assert select("weights", [0]) == "Distill"
+    assert select("harness", [0]) == "Meta"
+
+    def evaluate(r):
+        return {"1": int(r.weights == "new"), "2": 1}
+
+    def propose(r, m):
+        return Release(r.harness, "new")
+
+    accepted = step(current, "weights", [0], propose, evaluate)
+    assert accepted.accepted and accepted.release == Release("h", "new")
+    rejected = step(current, "weights", [0], propose, evaluate, delta=0.5)
+    assert not rejected.accepted and rejected.release == current
+    with pytest.raises(ValueError, match="changed weights"):
+        step(current, "harness", [1], propose, evaluate)
+    with pytest.raises(ValueError, match="matched seeds"):
+        step(current, "weights", [0], propose, lambda r: {r.weights: 0})
+
+
+@pytest.mark.unit
+def test_scheduler_folds_and_budget() -> None:
+    from scripts.system2.game_diagnosis.autonomous.schedule import replay
+
+    policy = next(iter(load("scheduler.json.gz").values()))
+    policy["probe"][0] = policy["train"][0]
+    with pytest.raises(ValueError, match="Invalid splits"):
+        replay("weights", policy)
+    batch = next(batches())
+
+    def judge(prompt, schema):
+        return {k: v["enum"][-1] for k, v in schema["properties"].items()}
+
+    for cap in (0, 1, 3, 5):
+        decisions = diagnose("Full", 0, batch, load("catalog.json"), judge, cap=cap, exclude=("SFT",))
+        for row in decisions:
+            assert len(row["probes"]) == min(cap, 4) and "SFT" not in row["probes"]
+
+
+@pytest.mark.functional
+def test_scheduler_entrypoints(capsys) -> None:
+    from scripts.system2.game_diagnosis.autonomous.pipeline import HERE
+
+    main(["schedule"])
+    rows = json.loads(capsys.readouterr().out)
+    full = next(x for x in rows if x["game"] == "all" and x["diagnosis"] == "Full")
+    assert (full["Meta"], full["Distill"], full["GRPO"]) == (100, 43, 49)
+    assert (full["accepted"], full["before"], full["after"]) == (96, 816, 1797)
+    main(["pilot", str(HERE / "frost.json.gz")])
+    rows = json.loads(capsys.readouterr().out)
+    assert {x["diagnosis"]: x["correct"] for x in rows} == {"Pure": 24, "H": 24, "W": 24, "Full": 24}
+    assert all(x["episodes"] == 24 for x in rows)
+
+
+@pytest.mark.functional
+def test_live_decisions_feed_the_scheduler(tmp_path, monkeypatch) -> None:
+    def fake(prompt, schema, model):
+        assert "scheduler" not in prompt
+        return {"tank": "harness", "issac": "weights"}, {}
+
+    monkeypatch.setattr(live, "invoke", fake)
+    output = tmp_path / "decisions.jsonl"
+    main(["live", "--method", "Pure", "--model", "fake", "--out", str(output), "--schedule"])
+    results = json.loads(output.read_text().splitlines()[-1])["decisions"]
+    assert results[0]["scheduler"]["method"] == "Meta"
+    assert results[1]["scheduler"]["method"] in {"GRPO", "Distill"}

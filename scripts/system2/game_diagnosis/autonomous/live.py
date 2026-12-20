@@ -62,8 +62,11 @@ def invoke(prompt: str, schema: Record, model: str) -> tuple[Record, Record]:
         return json.loads((path / "response.json").read_text(encoding="utf8")), usage
 
 
-def run(method: str, model: str, out: Path, limit: int) -> None:
+def run(method: str, model: str, out: Path, limit: int, *, schedule: bool = False) -> None:
+    from .schedule import replay
+
     require(1 <= limit <= 96, "Expected 1 to 96 batches")
+    policies = load("scheduler.json.gz") if schedule else {}
     catalog = load("catalog.json")
     with out.open("x", encoding="utf8") as stream:
 
@@ -77,4 +80,8 @@ def run(method: str, model: str, out: Path, limit: int) -> None:
             if number == limit:
                 break
             result = diagnose(method, number, batch, catalog, judge)
+            if schedule:
+                for row in result:
+                    policy = policies[batch[row["game"]]["profile"]]
+                    row["scheduler"] = replay(row["pred"], policy)
             print(encode({"decisions": result}), file=stream, flush=True)
