@@ -232,3 +232,78 @@ accepts the pinned ordered digest sequences observed on arm64 macOS and x86 Linu
 trigonometric results differ in the last bits. Only the two equivalent Tank War heading
 representations of 180 degrees are normalized. All actions, reports, variants and outcomes
 must still match. A new platform with a different state digest will fail closed.
+
+## Diagnosis from an entire episode
+
+The third experiment asks the judge to find a decision and suggest an alternative.
+The record contains every decision in order, including the visible state, legal candidate
+reports and chosen index. It omits the outcome field, seed, pairing, injected fault, location,
+reference action and original policy. Later states can still reveal the outcome. All methods
+share a single response per episode. See the [frozen design](full_episode/protocol.md).
+
+1. Export the requests with `python -m scripts.system2.game_diagnosis.trajectory`. Send only
+   the prompt and schema. Save one answer per line with the original batch and SHA-256.
+2. For each positive flag, check that the row and proposed action are legal zero-based
+   indices. The alternative must differ from the actual action. Keep the current policy
+   for an unusable suggestion or a negative flag. Include these cases in the denominator.
+3. Restore the current policy at the selected row. Evaluate the three edits on its reports
+   using the judge's proposed action. Only the separate evaluator uses the original
+   divergence, reference or label. A different location can still lead to a useful change.
+4. Deploy each recommendation from game start on the original seed and on the fresh
+   block of test seeds. Report wins and action recovery on the 192 failures. Report false
+   flags on all 96 winning controls. The latter have no injected failure.
+
+The `blind_` methods use the judge's location and alternative. The `known_` comparison uses
+the earlier matched prompts, provided locations and reference actions on the same fresh
+maps. The prompts and visible context also change between these two settings. For all
+methods, flag, valid and location counts describe the new blind response. The remaining
+columns describe the specific intervention. The `harness_first` and `harness_best` controls
+keep weights fixed. The `always_*` controls bypass the response. A component match counts
+an edit of the injected component. A win can result from compensation in another component.
+
+The suffix selects the weight intervention. The old SFT head used exploratory demonstrations.
+The new SFT head fits synthetic preferences over all report pairs with a common utility rule.
+This provides domain knowledge and directly exploits the structure of the report space.
+GRPO starts independently from the current head. It uses 360 game rollouts per profile.
+Both update only a scalar scoring head on frozen NanoJev features. See the
+[training protocol](full_episode/training.md). The comparison does not match training costs.
+
+Run the following from the repository root. The probe and replay commands need Node.js.
+The replay checks 32 profiles, 38 maps and nine policies. The 512 fresh maps differ from
+those in the matched-reference study above. The primary interval compares probability
+replay with the first proposal under the new SFT intervention.
+
+```sh
+bench=scripts.system2.game_diagnosis
+for bank in codex api; do
+  python -m "$bench.full" probes --bank "$bank" | cmp - "scripts/system2/game_diagnosis/full_episode/$bank.probes.jsonl"
+  python -m "$bench.full" verify --bank "$bank"
+  python -m "$bench.full" cases --bank "$bank" > "$bank-full.jsonl"
+  python -m "$bench.full" results --bank "$bank"
+  python -m "$bench.full" interval --bank "$bank"
+done
+python -m "$bench.full" replay
+```
+
+For another judge, copy the full_episode directory to a work area and replace the answers
+for one bank. Regenerate the probes in that copy. Pass `--root` with that directory to
+`full probes`, `full results` and `full cases`. The known-reference sensitivity check
+continues to use the corresponding recorded bank.
+
+### Exploratory check on winning controls
+
+After observing the Codex false flags, we ran an additional 672 episodes without any
+new model calls. For each of the 96 controls we evaluated the current policy, five
+harness edits and the preference SFT head. The control's current weights equal those
+in the corresponding harness-only condition. The preference fit uses only the current
+scores and fixed report preferences. Its scores agree across all such profiles in
+each game. For each rule, a lost win means the change turned a win into a loss, draw
+or timeout. This test is separate from the main failure-conditional win rates.
+
+```sh
+bench=scripts.system2.game_diagnosis
+python -m "$bench.controls" replay | cmp - scripts/system2/game_diagnosis/full_episode/controls.jsonl
+for bank in codex api; do
+  python -m "$bench.controls" cases --bank "$bank" > "$bank-controls.jsonl"
+done
+```

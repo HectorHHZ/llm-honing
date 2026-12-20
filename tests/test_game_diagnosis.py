@@ -286,3 +286,103 @@ def test_shot_override_keeps_move() -> None:
     assert issac._override(1, 2, 4, True, 5, 0) == (1, 0)
     assert issac._override(1, 2, 4, False, 5, 0) == (1, 2)
     assert issac._override(1, 2, 4, True, 4, 0) == (0, 2)
+
+
+@pytest.mark.unit
+def test_full_trajectory_exposes_only_public_inputs() -> None:
+    from scripts.system2.game_diagnosis.trajectory import jobs, prompt
+
+    for job, row in zip(jobs(), dataset(), strict=True):
+        t = row["trajectory"]
+        text = job["prompt"]
+        assert text == prompt({"game": t["game"], "hard": t["hard"], "trace": t["trace"]})
+        lines = text.splitlines()[4:]
+        assert len(lines) == t["steps"]
+        assert all(
+            line.startswith(f"{i} {step[0]} ") for i, (line, step) in enumerate(zip(lines, t["trace"], strict=True))
+        )
+        assert {"row", "alternative"} <= set(job["schema"]["required"])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("row,action", [("0", "0"), ("-1", "1"), ("0", "2"), ("1", "1"), ("x", "1"), ("0", "-1")])
+def test_unusable_proposals_keep_current_policy(row: str, action: str) -> None:
+    from scripts.system2.game_diagnosis.full import blind_choices
+
+    ans = {**ANSWER, "flag": "yes", "row": row, "alternative": action}
+    trace = [[0, [0, 1], 0, []]]
+    skip = {"at": -1, "variants": {}}
+    assert set(blind_choices(trace, ans, skip, []).values()) == {"current"}
+    assert set(blind_choices(trace, {**ans, "flag": "no", "row": "0", "alternative": "1"}, skip, []).values()) == {
+        "current"
+    }
+
+
+@pytest.mark.unit
+def test_whole_game_probes_do_not_require_original_target() -> None:
+    from scripts.system2.game_diagnosis.full import blind_choices, expand
+
+    ans = {**ANSWER, "flag": "yes", "row": "1", "alternative": "1"}
+    trace = [[0, [0], 0, []], [0, [0, 1], 0, []]]
+    edits = {"path": [0, 1], "aim": [1, 0], "danger": [0, 1]}
+    selected = blind_choices(trace, ans, {"at": 1, "variants": edits}, [2.0, 0.0] * 630)
+    assert selected["direct"] == "sft" and selected["prob"] == "aim"
+    assert selected["harness_first"] == "path" and selected["harness_best"] == "aim"
+    methods = expand(selected, selected)
+    assert methods["blind_direct_grpo"] == "grpo" and methods["blind_prob_old_sft"] == "aim"
+    with pytest.raises(ValueError, match="Wrong probe location"):
+        blind_choices(trace, ans, {"at": 0}, [])
+
+
+@pytest.mark.functional
+@pytest.mark.parametrize("bank", ["codex", "api"])
+def test_full_episode_cli(bank: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from scripts.system2.game_diagnosis import full
+
+    def run(action: str) -> str:
+        monkeypatch.setattr("sys.argv", ["full", action, "--bank", bank])
+        full.main()
+        return capsys.readouterr().out
+
+    assert "512 fresh scenarios" in run("verify")
+    rows = [json.loads(s) for s in run("cases").splitlines()]
+    counts = Counter(x["method"] for x in rows)
+    assert counts.pop("control") == 96
+    assert len(counts) == 36 and set(counts.values()) == {192}
+    assert all(r["edit"] == "current" for r in rows if r["method"].startswith("blind_") and not r["valid"])
+    fresh = [r for r in rows if r["method"] == "always_sft" and r["label"] == "weights"]
+    assert sum(r["original"] for r in fresh) == 94
+    assert sum(r["new"] for r in fresh) == 412 * 6
+    assert len({r["seed"] for r in fresh}) == 96
+    estimates = [json.loads(s) for s in run("interval").splitlines()]
+    assert [r["groups"] for r in estimates if r["metric"] == "new"] == [16, 8, 8]
+
+
+@pytest.mark.integration
+def test_regenerate_full_episode_probes() -> None:
+    from scripts.system2.game_diagnosis import locate
+
+    if not shutil.which("node"):
+        pytest.skip("Tank War needs Node.js")
+    assert locate.probes(locate.RUN / "codex.answers.jsonl") == records(locate.RUN / "codex.probes.jsonl")
+
+
+@pytest.mark.integration
+def test_control_outcomes_from_native_games() -> None:
+    from scripts.system2.game_diagnosis import controls
+
+    if not shutil.which("node"):
+        pytest.skip("Tank War needs Node.js")
+    assert controls.replay_controls(controls.RUN) == records(controls.RUN / "controls.jsonl")
+
+
+@pytest.mark.functional
+@pytest.mark.parametrize("bank", ["codex", "api"])
+def test_unchanged_controls_retain_the_win(bank: str) -> None:
+    from scripts.system2.game_diagnosis import controls
+
+    rows = controls.cases(bank)
+    assert len(rows) == 480
+    assert Counter(x["method"] for x in rows) == dict.fromkeys(controls.RULES, 96)
+    assert all(x["lost_win"] <= x["changed"] <= x["flag"] for x in rows)
+    assert len({x["batch"] for x in rows}) == 96
