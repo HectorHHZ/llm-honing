@@ -133,3 +133,41 @@ game. The example contains 24 matched failures from Frost Circuit.
 Use `cap` in `diagnose` to limit the number of probes for each record. The judge
 learns that the cap has been reached when the menu becomes empty. Use `exclude`
 to remove specific tools from the menu from the first turn.
+
+## Ordered probes and four rounds
+
+Download the [v8 files](https://huggingface.co/datasets/jayzou3773/NanoJev-Game-Diagnosis-v6/tree/main/extensions/v8).
+From that directory use the installed package or put this checkout on PYTHONPATH.
+
+```sh
+python -m scripts.system2.game_diagnosis.autonomous ordered main.json.gz
+python -m scripts.system2.game_diagnosis.autonomous ordered challenge.json.gz
+python -m scripts.system2.game_diagnosis.autonomous campaign campaign.json.gz
+```
+
+The first two commands reconstruct each request, check its digest and count
+correct labels, probes and billed input plus output tokens. The same command
+accepts `native.json.gz` and `legacy.json.gz`. A judge can stop before any
+probe. Selecting WSP exposes SFT. Selecting SFT exposes GRPO. Neither
+harness probe depends on a weight probe. This order applies only to v8.
+
+The last command starts each policy at the same release. Each round has
+six training scenarios, twelve probe scenarios and twelve separate
+acceptance scenarios. The judge selects a component. The scheduler uses
+Meta for harness changes. For weights it takes the first increase in wins
+in WSP, SFT, GRPO order. If none wins more often, the same rule uses
+mean return, with WSP as the fallback. Acceptance requires more wins
+than the current release. Held-out rewards enter only after selection.
+
+All iterative conditions pay for the entire set of temporary candidates,
+including unused ones. The arithmetic estimate covers the scoring head
+and table construction. Simulation, the fixed backbone, optimizer overhead
+and Codex inference have separate costs. Each single fit restarts from
+the original head. Its budget can differ by up to half a training step.
+The reported win counts share 24 test seeds per profile across rounds.
+The two sides of a fault family also share those seeds. Use paired
+comparisons across families when estimating uncertainty.
+
+The commands work offline. They consume recorded judgments. They do
+not launch Codex or game processes. The separate training package on
+Hugging Face can refit the scoring heads on CPU.
