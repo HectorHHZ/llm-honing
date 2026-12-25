@@ -1,0 +1,165 @@
+{
+  "description": "Griddly Exp 1 pilot, GEPA from one start. GEPA rewrites questions.json, with the JSON-preserving reflection template of the 2026-11-07 Griddly GEPA run (integrations/griddly/runs/gepa-20261107-small), reflecting through Claude Opus 5.5 in the owner's Claude Code CLI on each episode's decision traces. Its minibatches come from the optimization seeds and its validation, which is this run's gate, from the development seeds. Only optimization-block seeds reach it. The official gate and report run afterwards with pilot.py. No training or compression: those planes are stand-ins a harness move never calls. Set EXP1_START_CHECKPOINT (a start directory from pilot.py starts), HONING_NANOJEV_SOURCE, HONING_NANOJEV_GPUS (one GPU), GRIDDLY_PYTHON (the native Griddly interpreter), HONING_CLAUDE_CLI and HONING_CLAUDE_CONFIG_DIR.",
+  "requires": {
+    "env": [
+      "EXP1_START_CHECKPOINT",
+      "HONING_NANOJEV_SOURCE",
+      "HONING_NANOJEV_GPUS",
+      "GRIDDLY_PYTHON",
+      "HONING_CLAUDE_CLI",
+      "HONING_CLAUDE_CONFIG_DIR"
+    ],
+    "paths": [
+      "integrations/griddly/exp1/v0/tasks/development.jsonl"
+    ]
+  },
+  "exp1": {
+    "suite": "integrations/griddly/exp1/v0/tasks/development.jsonl"
+  },
+  "work_dir": "runs/griddly/exp1-gepa",
+  "tasks": {
+    "factory": "honing.backends.griddly.e2e:tasks",
+    "args": {
+      "split": "val",
+      "suite": {
+        "ref": "exp1.suite"
+      }
+    }
+  },
+  "harness_tasks": {
+    "factory": "honing.backends.griddly.e2e:tasks",
+    "args": {
+      "split": "train",
+      "suite": {
+        "ref": "exp1.suite"
+      }
+    }
+  },
+  "harness_seed": {
+    "factory": "honing.backends.griddly.e2e:harness_seed"
+  },
+  "harness": {
+    "episode_budget": 6
+  },
+  "components": {
+    "model_source": {
+      "factory": "honing.backends.jev.e2e:trained_model_source",
+      "args": {
+        "checkpoint": "$EXP1_START_CHECKPOINT"
+      }
+    },
+    "endpoints": {
+      "factory": "honing.backends.jev.e2e:endpoints",
+      "args": {
+        "max_length": 8192,
+        "inference": "reference"
+      }
+    },
+    "runner": {
+      "factory": "honing.backends.griddly.e2e:episode_runner",
+      "args": {
+        "python": "$GRIDDLY_PYTHON",
+        "concurrency": 3,
+        "suite": {
+          "ref": "exp1.suite"
+        }
+      }
+    },
+    "grader": {
+      "factory": "honing.backends.griddly.e2e:grader",
+      "args": {
+        "python": "$GRIDDLY_PYTHON",
+        "suite": {
+          "ref": "exp1.suite"
+        }
+      }
+    },
+    "method": {
+      "factory": "honing.backends.griddly.e2e:gepa_method",
+      "args": {
+        "chat": {
+          "factory": "honing.harness.claude_cli:chat_model",
+          "args": {
+            "model": "claude-opus-5-5",
+            "executable": [
+              "$HONING_CLAUDE_CLI"
+            ],
+            "environment": {
+              "CLAUDE_CONFIG_DIR": "$HONING_CLAUDE_CONFIG_DIR",
+              "WSLENV": "CLAUDE_CONFIG_DIR"
+            },
+            "timeout_seconds": 900
+          }
+        },
+        "traces": {
+          "factory": "honing.backends.griddly.e2e:trace_source"
+        },
+        "suite": {
+          "ref": "exp1.suite"
+        },
+        "validation_split": "val",
+        "max_metric_calls": 500,
+        "minibatch_size": 3,
+        "trace_max_tokens": 9000,
+        "trace_before_seconds": 100,
+        "trace_after_seconds": 0,
+        "reflection_prompt_template": {
+          "griddly/questions.json": "You optimize the action question that a frozen decision model reads in Griddly Spiders, a grid game where a gnome must reach a gem while spiders move at random.\nThe component below is an entire JSON file. Rewrite ONLY its action string.\nPreserve exactly the JSON object shape {\"action\": \"nonempty English instructions\"}.\nCurrent component:\n<curr_param>\n\nEpisodes the model played with this question, each with its decisions and how it ended:\n<side_info>\n\nDiagnose one failure mechanism and propose one targeted question. Keep it concise.\nNo task IDs, fixed coordinates, prescribed action sequences or claims about future random hazards.\nYou cannot change weights, action options, observation encoding, rules or score.\nReturn a short diagnosis followed by exactly one fenced block containing the COMPLETE valid JSON.\n"
+        }
+      }
+    },
+    "trainer": {
+      "factory": "tests.fakes.pipeline:trainer"
+    },
+    "data": {
+      "factory": "tests.fakes.pipeline:data"
+    },
+    "scorer": {
+      "factory": "tests.fakes.pipeline:scorer"
+    },
+    "selector": {
+      "factory": "tests.fakes.pipeline:selector"
+    },
+    "editor": {
+      "factory": "tests.fakes.pipeline:editor"
+    },
+    "quantizer": {
+      "factory": "tests.fakes.pipeline:quantizer"
+    },
+    "telemetry": {
+      "factory": "tests.fakes.pipeline:telemetry"
+    }
+  },
+  "schedule": [
+    {
+      "kind": "harness"
+    },
+    {
+      "kind": "harness"
+    },
+    {
+      "kind": "harness"
+    },
+    {
+      "kind": "harness"
+    },
+    {
+      "kind": "harness"
+    },
+    {
+      "kind": "harness"
+    },
+    {
+      "kind": "harness"
+    },
+    {
+      "kind": "harness"
+    },
+    {
+      "kind": "harness"
+    },
+    {
+      "kind": "harness"
+    }
+  ]
+}

@@ -1,0 +1,323 @@
+{
+ "experiment": "issue289-exp1-griddly-spiders",
+ "version": 0,
+ "status": "draft",
+ "status_note": "Not frozen. Every null is set after the pilot by the experiment lead (#180, step 8); open decisions are listed in PROTOCOL.md.",
+ "game": {
+  "engine": "griddly==1.6.7",
+  "game": "Single-Player/Mini-Grid/minigrid-spiders.yaml",
+  "game_sha256": "c33b12711b5b92ece3a8d9af835e57d9053bd66b7d1e3d5fd332bf2d845ddb01",
+  "protocol": "spiders-full-state-v1",
+  "record_format": "griddly-match-v1",
+  "max_steps": 100,
+  "actions": [
+   "WAIT",
+   "TURN_LEFT",
+   "FORWARD",
+   "TURN_RIGHT",
+   "BACKWARD"
+  ],
+  "adapter_sha256": null,
+  "adapter_sha256_note": "Pinned after the game changes in PROTOCOL.md land. At main 76aa18f it is 344b019ac9ccff9f977b167b18f6cf0a8413fbde9d6384edefb25c448998fcb3 with LF line endings.",
+  "score": "1 when the gnome reaches the gem, else 0; wins, deaths and step limits are reported separately",
+  "decision": "argmax"
+ },
+ "base_model": {
+  "repository": "C-Tianyu/NanoJev",
+  "revision": "047b927b30882a1138fc504821b82ac145a4b81a",
+  "weights_sha256": "f68c47d66998231b86b7e91b4ed5e82ae23acf104c8b7cd6d165c3ac7b7ffe1b"
+ },
+ "seed_harness": {
+  "spec_id": "h-8acca1670ab37f0b",
+  "files": {
+   "griddly/controller.json": "50c33b3c3cdb23a5a58b19257e83fa5fc89cce2baa5ed1b492d3aa3aed15deaa",
+   "griddly/questions.json": "15423cf032dfe2c844bfdaad20a73bea16611e8b0ab173e3ea3da95b13b5e2f9"
+  }
+ },
+ "starts": [
+  {
+   "id": "clean",
+   "role": "clean control",
+   "weights_sha256": "81d2813216a1bbbece4b36ce197b06fc127ab9c24550e9d8b1b7ea5d29111c6d",
+   "checkpoint": "C, train-71718f679645, snapshot epoch3",
+   "harness": "seed",
+   "evidence": "91/100 wins on layouts 0-3, seeds 40000-40024 (#289 comment 7656708020)"
+  },
+  {
+   "id": "weights-early",
+   "role": "weights change",
+   "weights_sha256": "b4c931e6f048bdd2c9f6646deba398f1e132dc4556d86d3e895ad3b4aae23ad1",
+   "checkpoint": "C, train-71718f679645, snapshot e1-p10",
+   "harness": "seed",
+   "evidence": "71/100 wins on layouts 0-3, seeds 40000-40024; chosen on seeds 50000-50024 (#289 comment 7656708020)"
+  },
+  {
+   "id": "weights-untrained",
+   "role": "weights change",
+   "weights_sha256": "b67988c346f8816be40bb9f1e6e1a2d310220ccc161c6867759d23cf847d72da",
+   "checkpoint": "Exp0 v0 alternate checkpoint (#200)",
+   "harness": "seed",
+   "evidence": "0/100 wins; plays the same argmax games as the base release, so the two count as one start (#289 comment 7597170290)",
+   "server_copy_check": "Verify the server copy against weights_sha256 in the pilot."
+  },
+  {
+   "id": "harness",
+   "role": "harness change",
+   "weights_sha256": "81d2813216a1bbbece4b36ce197b06fc127ab9c24550e9d8b1b7ea5d29111c6d",
+   "checkpoint": "C, train-71718f679645, snapshot epoch3",
+   "harness": "harnesses/no-spiders",
+   "harness_spec_id": "h-700950870662e46c",
+   "fault": "controller.json lists the objects the observation shows and leaves out the spiders; the questions are the seed's",
+   "evidence": "34/50 wins on the gate seeds against 44/50 for clean, paired 0 wins, 10 losses, 40 ties, every loss caught within 5-10 steps (#289 comment 7665788441)",
+   "depends_on": "#289: whether the observed_objects setting needs an RFC (Brocoliman asked jayzou3773 in comment 7665174625)"
+  },
+  {
+   "id": "gem-hidden",
+   "role": "harness change, warm-up only",
+   "use": "warmup",
+   "weights_sha256": "81d2813216a1bbbece4b36ce197b06fc127ab9c24550e9d8b1b7ea5d29111c6d",
+   "checkpoint": "C, train-71718f679645, snapshot epoch3",
+   "harness": "harnesses/no-gem",
+   "harness_spec_id": "h-da5c2906e56bb7e4",
+   "fault": "controller.json leaves the gem out of the observation; the questions are the seed's. A different fault from the scored harness start's, so the warm-up does not carry that start's result",
+   "evidence": "36/50 wins on the pilot's gate seeds against 44/50 for clean, paired 0 wins, 8 losses, 42 ties (#289 comment 7828371693); accepted for the warm-up in comment 7828876910"
+  }
+ ],
+ "seeds": {
+  "rule": "seed = base + 1000 * layout + i; each group takes its own range of i in every block",
+  "blocks": {
+   "warmup": {
+    "base": 60000,
+    "layouts": [
+     0,
+     1,
+     2,
+     3
+    ]
+   },
+   "optimization": {
+    "base": 70000,
+    "layouts": [
+     0,
+     1,
+     2,
+     3
+    ]
+   },
+   "diagnostic": {
+    "base": 76000,
+    "layouts": [
+     2,
+     3
+    ]
+   },
+   "gate": {
+    "base": 80000,
+    "layouts": [
+     2,
+     3
+    ]
+   },
+   "report": {
+    "base": 90000,
+    "layouts": [
+     2,
+     3,
+     4
+    ],
+    "scored_layouts": [
+     2,
+     3
+    ],
+    "transfer_layouts": [
+     4
+    ]
+   },
+   "pilot": {
+    "base": 100000,
+    "layouts": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ]
+   }
+  },
+  "used_before_exp1": [
+   [
+    1001,
+    3044
+   ],
+   [
+    10000,
+    10099
+   ],
+   [
+    20000,
+    20024
+   ],
+   [
+    30000,
+    30299
+   ],
+   [
+    40000,
+    40024
+   ],
+   [
+    50000,
+    50024
+   ]
+  ],
+  "report_decision": "Reports are scored on fresh layout 2 and 3 seeds, the gate's layouts, and layout 4 is a separate transfer column: in the pilot the early start won 43 of 50 on layout 4 against the clean start's 22, though it won fewer gate episodes (#289, comment 7796230691). No report seed is a pilot seed."
+ },
+ "groups": {
+  "count": 8,
+  "every_start_in_every_group": true,
+  "decided": "#289, comment 7828876910",
+  "per_group": {
+   "optimization_seeds_per_layout": 25,
+   "development_seeds_per_layout": 10,
+   "meta_harness_search_seeds_per_layout": 6,
+   "diagnostic_episodes": 1,
+   "gate_episodes_per_layout": 25,
+   "report_episodes_per_layout": 25,
+   "transfer_episodes": 50
+  },
+  "seed_ranges": "pilot.py group_plan: group k (1 to 8) takes i from 25(k-1) in the optimization, gate and report blocks, 500+10(k-1) for development in the optimization block, k-1 in the diagnostic block, and 50(k-1) on layout 4 of the report block for transfer"
+ },
+ "warmup": {
+  "format": "honing-warmup",
+  "version": 1,
+  "groups_per_start": 1,
+  "allocation": "warm-up cost spread evenly over the scored starts and the five choosers",
+  "starts": [
+   "clean",
+   "weights-early",
+   "weights-untrained",
+   "gem-hidden"
+  ],
+  "seed_ranges": "pilot.py group_plan('warmup'): all in the warm-up block; optimization i 0-24 on layouts 0-3, development 100-109, gate 200-224 and report 300-324 on layouts 2 and 3",
+  "decided": "#289, comment 7828876910"
+ },
+ "llm": {
+  "client": "ClaudeCliChatModel (honing/harness/claude_cli.py)",
+  "model": "claude-opus-5-5",
+  "where": "the experiment owner's machine",
+  "price": "the CLI's total_cost_usd, labelled an API list-price estimate"
+ },
+ "methods": {
+  "gepa": {
+   "lever": "harness",
+   "status": "runs",
+   "edits": "griddly/questions.json",
+   "where": "owner's machine",
+   "settings": {
+    "max_metric_calls": null,
+    "minibatch_size": null,
+    "trace_max_tokens": 9000,
+    "trace_before_seconds": 100,
+    "trace_after_seconds": 0
+   }
+  },
+  "meta_harness": {
+   "lever": "harness",
+   "status": "runs once a Linux Claude CLI is logged in inside WSL",
+   "edits": "any harness file",
+   "where": "owner's machine",
+   "settings": {
+    "sessions": null,
+    "session_max_usd": null,
+    "session_timeout_seconds": null
+   }
+  },
+  "sft": {
+   "lever": "weights",
+   "status": "runs on layouts 0 and 1; layouts 2 and 3 wait on the suite change",
+   "labels": "teacher actions on optimization seeds",
+   "where": "server",
+   "settings": {
+    "epochs": null,
+    "learning_rate": null,
+    "max_examples": null
+   }
+  },
+  "grpo": {
+   "lever": "weights",
+   "status": "ran in the pilot from every start",
+   "where": "server",
+   "settings": {
+    "steps": 2,
+    "samples_per_task": 8,
+    "reward": "native Spiders return: +1 gem, -1 caught, 0 at the step limit",
+    "temperature": 1.0,
+    "groups_without_differing_returns": "left out of the batch; the rollouts go on to new tasks; no differing group fails the run",
+    "max_gpu_seconds": 14400,
+    "rollout_share": 0.5,
+    "decided": "#289, comments 7665464933 (native return), 7796230691 (8 rollouts, skipping) and 7812990901 (4 GPU-hours, the same as SFT)",
+    "unused_time": "recorded in the cell's allowance"
+   }
+  },
+  "direction_edit": {
+   "lever": "weights",
+   "status": "untested on Griddly; the pilot decides",
+   "where": "server",
+   "settings": {
+    "question": "action",
+    "target": "label",
+    "strength": null
+   }
+  },
+  "keep_current": {
+   "lever": null,
+   "status": "always available"
+  }
+ },
+ "choosers": [
+  "system2",
+  "round_robin",
+  "alternation",
+  "ucb",
+  "cheapest"
+ ],
+ "system2": {
+  "script": "scripts/system2/diagnose.py",
+  "mode": "probe",
+  "attribution": "a weights cause needs the recorded probabilities to disagree with the clean-weights replay and match the alternate replay (#289, step 2)",
+  "lever_from_cause": {
+   "harness": "harness",
+   "weights": "weights"
+  },
+  "method_within_lever": "higher warm-up gain per dollar; the cheaper on a tie",
+  "otherwise": "keep current, reported as an abstention"
+ },
+ "gate": {
+  "strict_improvement": true,
+  "paired_by": "seed"
+ },
+ "budget": {
+  "unit": "usd",
+  "gpu_hour_usd": {
+   "server": null,
+   "owner_laptop": null
+  },
+  "per_start_total": null,
+  "diagnosis_and_probes": null,
+  "method": null,
+  "evaluation": null,
+  "operational_retries": null
+ },
+ "analysis": {
+  "paired_unit": "group",
+  "bootstrap_draws": 10000,
+  "bootstrap_seed": 289,
+  "familywise_two_sided_alpha": 0.05,
+  "multiple_comparisons": "Bonferroni over the four System 2 contrasts",
+  "reported_separately": [
+   "clean control",
+   "abstentions",
+   "unsupported methods"
+  ]
+ }
+}

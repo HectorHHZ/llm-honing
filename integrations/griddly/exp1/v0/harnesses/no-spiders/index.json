@@ -1,0 +1,10 @@
+[
+  {
+    "path": "griddly/controller.json",
+    "kind": "settings"
+  },
+  {
+    "path": "griddly/questions.json",
+    "kind": "instructions"
+  }
+]
