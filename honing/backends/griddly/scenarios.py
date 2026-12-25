@@ -1,4 +1,9 @@
-"""Fixed native levels, seeds and budgets; global observations define a separate task."""
+"""Fixed native levels, seeds and budgets; global observations define a separate task.
+
+A suite's splits never share a seed. Train and val may share a level, so a method can train on the levels its
+gate uses with other seeds, as Exp 1 does (#289). A level that a heldout task uses belongs to heldout alone, so
+the final report runs on a level that neither training nor gating saw.
+"""
 
 from __future__ import annotations
 
@@ -37,7 +42,7 @@ class GriddlySuite:
 
     def __post_init__(self) -> None:
         ids: set[str] = set()
-        levels: dict[int, str] = {}
+        levels: dict[int, set[str]] = {}
         seeds: dict[int, str] = {}
         for record in self.records:
             task_id, split = record.get("task_id"), record.get("split")
@@ -45,10 +50,15 @@ class GriddlySuite:
             require(split in SPLITS, "unknown task split")
             require(isinstance(record.get("prompt"), str) and bool(record["prompt"]), "a task needs a prompt")
             scenario = self.scenario(str(task_id))
-            for key, seen in ((scenario.level_id, levels), (scenario.seed, seeds)):
-                require(key not in seen or seen[key] == split, "splits must not share levels or seeds")
-                seen[key] = str(split)
+            require(scenario.seed not in seeds or seeds[scenario.seed] == split, "splits must not share seeds")
+            seeds[scenario.seed] = str(split)
+            levels.setdefault(scenario.level_id, set()).add(str(split))
             ids.add(str(task_id))
+        for level, splits in sorted(levels.items()):
+            require(
+                "heldout" not in splits or splits == {"heldout"},
+                f"level {level} is heldout, so no other split may use it, got {sorted(splits)}",
+            )
 
     def scenario(self, task_id: str) -> GriddlyScenario:
         for record in self.records:
