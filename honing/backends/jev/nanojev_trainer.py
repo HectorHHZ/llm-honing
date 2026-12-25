@@ -99,6 +99,11 @@ class NanoJevTrainerSettings:
     lock_dir: Path | None = None
     deterministic: bool = False
     clip_ratio: float = 0.2
+    # Stop stepping once this many seconds have passed since the GPU was taken (see decision_training).
+    # The cut epoch's validation (sft) and the final save come after, and count in gpu_seconds.
+    max_gpu_seconds: float | None = None
+    # sft: stop after this many epochs in a row without a new best validation loss (see decision_training).
+    sft_patience: int | None = None
 
 
 @dataclass(frozen=True)
@@ -168,11 +173,13 @@ class NanoJevTrainer:
             with gpu_lock(self._settings.gpu, self._settings.lock_dir), deterministic(self._settings.deterministic):
                 # Timed while the one GPU is held, so waiting for the lock is not charged as GPU time.
                 held = time.monotonic()
+                limit = self._settings.max_gpu_seconds
+                deadline = None if limit is None else held + limit
                 loaded = self._load(base)
                 if job.algorithm == "grpo":
-                    result = self._policy_gradient(job, base, batch, run, loaded)
+                    result = self._policy_gradient(job, base, batch, run, loaded, deadline)
                 else:
-                    result = self._supervised(job, base, batch, run, loaded)
+                    result = self._supervised(job, base, batch, run, loaded, deadline)
                 return replace(result, gpu_seconds=time.monotonic() - held)
         except Exception as error:
             (run / "error.json").write_text(json.dumps({"error": str(error)}) + "\n")
@@ -261,7 +268,13 @@ class NanoJevTrainer:
     # -------------------------------------------------------------- training
 
     def _supervised(
-        self, job: TrainJobSpec, base: ModelSnapshot, batch: TrainingBatch, run: Path, loaded: _Loaded
+        self,
+        job: TrainJobSpec,
+        base: ModelSnapshot,
+        batch: TrainingBatch,
+        run: Path,
+        loaded: _Loaded,
+        deadline: float | None = None,
     ) -> TrainResult:
         settings, torch, model = self._settings, loaded.torch, loaded.predictor.model
         items, validation, packing = self._examples(batch.decisions, loaded)
@@ -281,6 +294,8 @@ class NanoJevTrainer:
             batch_size=settings.batch_questions,
             seed=settings.seed,
             save=lambda: self._save(checkpoint, Path(base.checkpoint.location), loaded),
+            deadline=deadline,
+            patience=settings.sft_patience,
         )
         fields, metrics = result.record(items, validation, overlap)
         return self._result(
@@ -298,7 +313,13 @@ class NanoJevTrainer:
         )
 
     def _policy_gradient(
-        self, job: TrainJobSpec, base: ModelSnapshot, batch: TrainingBatch, run: Path, loaded: _Loaded
+        self,
+        job: TrainJobSpec,
+        base: ModelSnapshot,
+        batch: TrainingBatch,
+        run: Path,
+        loaded: _Loaded,
+        deadline: float | None = None,
     ) -> TrainResult:
         settings, torch, model = self._settings, loaded.torch, loaded.predictor.model
         advantages = group_advantages(batch.decisions)
@@ -318,6 +339,7 @@ class NanoJevTrainer:
             batch_size=settings.batch_questions,
             seed=settings.seed,
             clip_ratio=settings.clip_ratio,
+            deadline=deadline,
         )
         checkpoint = run / "checkpoint"
         self._save(checkpoint, Path(base.checkpoint.location), loaded)
@@ -347,7 +369,11 @@ class NanoJevTrainer:
         save_file(state, str(checkpoint / "best.safetensors"))
         shutil.copyfile(parent / "config.json", checkpoint / "config.json")
         for directory in ("backbone_config", "tokenizer"):
-            shutil.copytree(parent / directory, checkpoint / directory, dirs_exist_ok=True)
+            # Contents only: a run saves again at each better epoch, and a copy that kept a read-only parent's
+            # file modes (a trained checkpoint hard-linked to the release, say) could not be overwritten then.
+            shutil.copytree(
+                parent / directory, checkpoint / directory, dirs_exist_ok=True, copy_function=shutil.copyfile
+            )
 
     def _result(
         self,

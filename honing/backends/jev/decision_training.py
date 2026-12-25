@@ -37,7 +37,10 @@ Examples
     rollout's probabilities are reported for comparison. The final weights are kept.
 
 The loops take the model, its optimizer, and a :data:`Forward` that turns a
-chunk of examples into option logits. They run on whichever device the logits
+chunk of examples into option logits. Either loop may also take a deadline, a
+``time.monotonic()`` reading: it then stops at the first step boundary past it,
+after at least one step, and marks the cut epoch ``partial``.
+The SFT loop validates a cut epoch as it does a whole one. They run on whichever device the logits
 are on, so the CPU tests exercise them with a small model.
 """
 
@@ -49,12 +52,13 @@ import math
 import random
 import re
 import statistics
+import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from honing.core import ContractError, DecisionSample, TrainingBatch
+from honing.core import ContractError, DecisionSample, TrainingBatch, require
 
 Example = dict[str, Any]
 Forward = Callable[[Sequence[Example]], tuple[Any, Any, Any]]
@@ -193,6 +197,11 @@ def decision_examples(
     return items, validation, packing
 
 
+def _past(deadline: float | None, steps: int) -> bool:
+    """Whether a loop with a deadline should stop before its next step: past the deadline, after one step."""
+    return deadline is not None and steps > 0 and time.monotonic() >= deadline
+
+
 def _step(torch: Any, model: Any, optimizer: Any, schedule: Any, loss: Any) -> None:
     """Backpropagate, clip the trainable parameters' gradients at 1.0, and step the optimizer and schedule."""
     loss.backward()
@@ -244,12 +253,16 @@ def supervised_epochs(
     seed: int,
     save: Callable[[], None],
     schedule: Any = None,
+    deadline: float | None = None,
+    patience: int | None = None,
 ) -> Supervised:
     """``sft``: ``epochs`` passes of cross-entropy over ``items``, calling ``save`` whenever validation improves.
 
     ``items`` is shuffled in place, each epoch with its own seed. ``trainLoss``
-    is the mean over the epoch's examples.
+    is the mean over the epoch's examples. With ``patience``, training stops
+    after that many epochs in a row without a new best validation loss.
     """
+    require(patience is None or patience >= 1, f"patience must be at least 1 epoch, got {patience}")
 
     def evaluate() -> tuple[float, float]:
         model.eval()
@@ -263,12 +276,15 @@ def supervised_epochs(
         return sum(losses) / len(losses), correct / len(validation)
 
     initial = evaluate()
-    best, history = float("inf"), []
+    best, history, steps, cut, stale = float("inf"), [], 0, False, 0
     for epoch in range(epochs):
         random.Random(seed + epoch).shuffle(items)
         model.train()
         total, count = 0.0, 0
         for start in range(0, len(items), batch_size):
+            if cut := _past(deadline, steps):
+                break
+            steps += 1
             chunk = items[start : start + batch_size]
             optimizer.zero_grad(set_to_none=True)
             logits, labels, aux = forward(chunk)
@@ -280,13 +296,18 @@ def supervised_epochs(
             _step(torch, model, optimizer, schedule, loss)
             total += float(loss.detach()) * len(chunk)
             count += len(chunk)
+        if not count:
+            break
         val, accuracy = evaluate()
-        history.append(
-            {"epoch": epoch + 1, "trainLoss": total / count, "validationLoss": val, "validationAccuracy": accuracy}
-        )
+        entry = {"epoch": epoch + 1, "trainLoss": total / count, "validationLoss": val, "validationAccuracy": accuracy}
+        history.append({**entry, "partial": True} if cut else entry)
         if val < best:
-            best = val
+            best, stale = val, 0
             save()
+        else:
+            stale += 1
+        if cut or (patience is not None and stale >= patience):
+            break
     return Supervised(initial, best, history)
 
 
@@ -326,6 +347,7 @@ def policy_gradient_epochs(
     seed: int,
     clip_ratio: float,
     schedule: Any = None,
+    deadline: float | None = None,
 ) -> list[dict[str, Any]]:
     """``grpo``: ``epochs`` passes of the clipped surrogate over ``examples``, after :func:`record_start`.
 
@@ -334,13 +356,17 @@ def policy_gradient_epochs(
     starting weights, and probability ratio over its examples.
     """
     eps = clip_ratio
-    history = []
+    history: list[dict[str, Any]] = []
+    steps, cut = 0, False
     for epoch in range(epochs):
         random.Random(seed + epoch).shuffle(examples)
         model.train()
         totals = {"loss": 0.0, "clipped": 0.0, "kl": 0.0, "ratio": 0.0}
         count = 0
         for start in range(0, len(examples), batch_size):
+            if cut := _past(deadline, steps):
+                break
+            steps += 1
             chunk = examples[start : start + batch_size]
             optimizer.zero_grad(set_to_none=True)
             logits, labels, aux = forward(chunk)
@@ -361,7 +387,12 @@ def policy_gradient_epochs(
             totals["kl"] += float((old - log_probs.detach()).sum())
             totals["ratio"] += float(ratio.detach().sum())
             count += n
-        history.append({"epoch": epoch + 1, **{k: v / count for k, v in totals.items()}})
+        if not count:
+            break
+        entry = {"epoch": epoch + 1, **{k: v / count for k, v in totals.items()}}
+        history.append({**entry, "partial": True} if cut else entry)
+        if cut:
+            break
     return history
 
 
