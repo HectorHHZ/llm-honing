@@ -21,6 +21,10 @@ def make_request(
 ) -> dict[str, Any]:
     if len(frame["legal_actions"]) < 2:
         raise ValueError("forced actions do not become model questions")
+    observation = frame["observation"]
+    if harness.observed_objects is not None:
+        shown = [obj for obj in observation["objects"] if obj["Name"] in harness.observed_objects]
+        observation = {**observation, "objects": shown}
     state = "\n".join(
         [
             "Spiders: reach the gem; touching a spider kills you. Inference pauses game time.",
@@ -28,7 +32,7 @@ def make_request(
             "Enemy motion is random every three ticks.",
             "This is a global object observation, not the original local view. Internal queued actions are hidden.",
             f"Task budget: {scenario.max_steps} ticks; current step: {frame['step']}.",
-            "Public observation: " + canonical(frame["observation"]),
+            "Public observation: " + canonical(observation),
             "Recent outcomes: " + canonical(history[-harness.history_steps :] if harness.history_steps else []),
             harness.notes,
         ]

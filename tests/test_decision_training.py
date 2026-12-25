@@ -5,6 +5,7 @@ model. The loop tests need torch; the CI job that installs CPU torch runs them."
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Iterator, Sequence
 from typing import Any
 
@@ -191,6 +192,50 @@ def test_the_first_grpo_step_starts_at_ratio_one_and_moves_toward_the_advantage(
     with torch.no_grad():
         after = torch.softmax(model(torch.tensor([x["x"] for x in favored])), dim=-1)[:, 0]
     assert (after > before).all() and len(history) == 5 and 0.0 <= history[-1]["clipped"] <= 1.0
+
+
+@pytest.mark.unit
+def test_a_deadline_stops_both_loops_after_one_step_and_marks_the_cut_epoch(torch: Any) -> None:
+    passed, saves = time.monotonic(), []
+    sft_schedule, grpo_schedule, later = CountingSchedule(), CountingSchedule(), CountingSchedule()
+    model = toy(torch)
+    run = supervised_epochs(
+        torch, model, torch.optim.AdamW(model.parameters(), lr=0.1), vectors(30), vectors(9, offset=100),
+        forward=forward_of(torch, model), epochs=6, batch_size=8, seed=7, save=lambda: saves.append(1),
+        schedule=sft_schedule, deadline=passed,
+    )  # fmt: skip
+    assert sft_schedule.steps == 1 and saves == [1] and len(run.history) == 1 and run.history[0]["partial"]
+    examples = [
+        {**row, "label": i % 2, "advantage": 1.0 - 2 * (i % 2), "old": -0.7} for i, row in enumerate(vectors(8))
+    ]
+    history = policy_gradient_epochs(
+        torch, model, torch.optim.AdamW(model.parameters(), lr=0.05), examples, forward=forward_of(torch, model),
+        epochs=5, batch_size=4, seed=3, clip_ratio=0.2, schedule=grpo_schedule, deadline=passed,
+    )  # fmt: skip
+    assert grpo_schedule.steps == 1 and len(history) == 1 and history[0]["partial"]
+    whole = policy_gradient_epochs(
+        torch, model, torch.optim.AdamW(model.parameters(), lr=0.05), examples, forward=forward_of(torch, model),
+        epochs=2, batch_size=4, seed=3, clip_ratio=0.2, schedule=later, deadline=time.monotonic() + 3600,
+    )  # fmt: skip
+    assert later.steps == 4 and [entry.get("partial") for entry in whole] == [None, None]
+
+
+@pytest.mark.unit
+def test_patience_stops_sft_after_that_many_epochs_without_a_better_validation(torch: Any) -> None:
+    def run(patience: int | None) -> tuple[int, list[int]]:
+        model, saves = toy(torch), []
+        result = supervised_epochs(
+            torch, model, torch.optim.AdamW(model.parameters(), lr=0.0), vectors(16), vectors(8, offset=100),
+            forward=forward_of(torch, model), epochs=6, batch_size=8, seed=7, save=lambda: saves.append(1),
+            patience=patience,
+        )  # fmt: skip
+        return len(result.history), saves
+
+    # With no learning the first epoch is the only best: two stale epochs follow it, then training stops.
+    assert run(2) == (3, [1])
+    assert run(None) == (6, [1])
+    with pytest.raises(ContractError, match="patience must be at least 1 epoch"):
+        run(0)
 
 
 @pytest.mark.unit

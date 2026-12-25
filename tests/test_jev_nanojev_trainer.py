@@ -115,6 +115,35 @@ def test_sft_keeps_the_best_validation_weights_in_nanojevs_layout_and_names_its_
 
 
 @pytest.mark.functional
+def test_sft_from_a_base_with_read_only_config_files_saves_each_better_epoch(
+    tmp_path: Path, machine: fake.ProcessState
+) -> None:
+    trainer, base = pinned(tmp_path)
+    release = Path(base.checkpoint.location)
+    read_only = [path for name in ("backbone_config", "tokenizer") for path in (release / name).iterdir()]
+    for path in read_only:
+        path.chmod(0o444)
+
+    result = trainer.train(SFT, base, fake.teacher_batch())
+
+    checkpoint = Path(result.snapshot.checkpoint.location)
+    losses = [entry["validationLoss"] for entry in manifest_of(str(checkpoint))["history"]]
+    assert sum(loss < min(losses[:i], default=math.inf) for i, loss in enumerate(losses)) > 1, "saved only once"
+    for path in read_only:
+        assert (checkpoint / path.relative_to(release)).read_bytes() == path.read_bytes(), path.name
+
+
+@pytest.mark.functional
+def test_a_gpu_allowance_stops_sft_and_grpo_after_one_step(tmp_path: Path, machine: fake.ProcessState) -> None:
+    trainer, base = pinned(tmp_path / "sft", max_gpu_seconds=0.0)
+    sft = manifest_of(trainer.train(SFT, base, fake.teacher_batch()).snapshot.checkpoint.location)["history"]
+    assert len(sft) == 1 and sft[0]["partial"] and "validationLoss" in sft[0]
+    trainer, base = pinned(tmp_path / "grpo", max_gpu_seconds=0.0)
+    grpo = manifest_of(trainer.train(GRPO, base, fake.rollout_batch()).snapshot.checkpoint.location)["history"]
+    assert len(grpo) == 1 and grpo[0]["partial"]
+
+
+@pytest.mark.functional
 def test_a_param_subset_run_trains_the_heads_and_leaves_the_backbone_bit_for_bit(
     tmp_path: Path, machine: fake.ProcessState
 ) -> None:
