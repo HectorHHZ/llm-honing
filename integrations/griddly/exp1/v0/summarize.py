@@ -14,6 +14,7 @@ import json
 import math
 import statistics
 from pathlib import Path
+from typing import Any
 
 STARTS = {"clean": "g{k}", "weights-early": "g{k}", "weights-untrained": "g{k}", "harness": "g{k}-harness"}
 METHODS = ["sft", "grpo", "direction_edit", "gepa", "meta_harness"]
@@ -42,7 +43,7 @@ def summarize(tables: Path, out: Path) -> list[dict]:
             for row in rows:
                 if row["start"] == start and row["method"] in METHODS:
                     cells.setdefault((start, row["method"]), []).append({"group": k, **row})
-    summary = []
+    summary: list[dict[str, Any]] = []
     for (start, method), rows in cells.items():
         if len(rows) != len(GROUPS):
             raise SystemExit(f"{start}-{method}: {len(rows)} groups, expected {len(GROUPS)}")

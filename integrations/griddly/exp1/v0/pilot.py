@@ -1117,7 +1117,7 @@ def prune(args: argparse.Namespace) -> None:
 def table(args: argparse.Namespace) -> None:
     """Every start and method the stages reached, with what each cost and gained."""
     work = args.work
-    rows = []
+    rows: list[dict[str, Any]] = []
     for start in _start_names():
         baseline = _optional(work / "evals" / start / _report_dir(work) / "evaluation.json")
         transfer_base = _optional(work / "evals" / start / "transfer-heldout" / "evaluation.json")

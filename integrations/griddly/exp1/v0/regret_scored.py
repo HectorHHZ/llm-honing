@@ -39,7 +39,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import regret
+import regret  # type: ignore[import-not-found]  # the pilot's module beside this file
 
 from honing.campaign.baselines import (
     UCB1_C,
