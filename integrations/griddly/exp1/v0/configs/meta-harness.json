@@ -1,0 +1,153 @@
+{
+  "description": "Griddly Exp 1 pilot, Meta-Harness from one start. The proposer is Claude Opus 5.5 in Claude Code inside WSL, logged in as the owner; it may edit every harness file, including controller.json, where the harness start's fault is. It searches on 12 optimization tasks (layouts 2 and 3, the first six seeds of each), whose trajectories and decisions it reads, and its own gate uses the 20 development tasks, which it never sees. It runs no evaluations, so it gets no Bash: only Read, Glob, Grep, Write and Edit, and it may not read or edit the home directory or anything under /mnt (the repository and every Windows drive, where the gate and report results are). Its archive is under the system's temporary directory. The official gate and report run afterwards with pilot.py. Its sessions are not metered by Honing; their cost is read from the session logs (the CLI's total_cost_usd, an estimate at list prices). Set EXP1_START_CHECKPOINT and EXP1_START_HARNESS (empty for the seed harness), HONING_NANOJEV_SOURCE, HONING_NANOJEV_GPUS (one GPU) and GRIDDLY_PYTHON.",
+  "requires": {
+    "env": [
+      "EXP1_START_CHECKPOINT",
+      "HONING_NANOJEV_SOURCE",
+      "HONING_NANOJEV_GPUS",
+      "GRIDDLY_PYTHON"
+    ],
+    "commands": [
+      "claude"
+    ],
+    "paths": [
+      "integrations/griddly/exp1/v0/tasks/meta-harness.jsonl"
+    ]
+  },
+  "exp1": {
+    "suite": "integrations/griddly/exp1/v0/tasks/meta-harness.jsonl"
+  },
+  "work_dir": "runs/griddly/exp1-meta-harness",
+  "tasks": {
+    "factory": "honing.backends.griddly.e2e:tasks",
+    "args": {
+      "split": "val",
+      "suite": {
+        "ref": "exp1.suite"
+      }
+    }
+  },
+  "harness_tasks": {
+    "factory": "honing.backends.griddly.e2e:tasks",
+    "args": {
+      "split": "train",
+      "suite": {
+        "ref": "exp1.suite"
+      }
+    }
+  },
+  "harness_seed": {
+    "factory": "honing.backends.griddly.e2e:harness_seed",
+    "args": {
+      "path": "$EXP1_START_HARNESS"
+    }
+  },
+  "harness": {
+    "episode_budget": 25
+  },
+  "components": {
+    "model_source": {
+      "factory": "honing.backends.jev.e2e:trained_model_source",
+      "args": {
+        "checkpoint": "$EXP1_START_CHECKPOINT"
+      }
+    },
+    "endpoints": {
+      "factory": "honing.backends.jev.e2e:endpoints",
+      "args": {
+        "max_length": 8192,
+        "inference": "reference"
+      }
+    },
+    "runner": {
+      "factory": "honing.backends.griddly.e2e:episode_runner",
+      "args": {
+        "python": "$GRIDDLY_PYTHON",
+        "concurrency": 3,
+        "suite": {
+          "ref": "exp1.suite"
+        }
+      }
+    },
+    "grader": {
+      "factory": "honing.backends.griddly.e2e:grader",
+      "args": {
+        "python": "$GRIDDLY_PYTHON",
+        "suite": {
+          "ref": "exp1.suite"
+        }
+      }
+    },
+    "method": {
+      "factory": "honing.e2e.meta_harness:method",
+      "args": {
+        "work_dir": "{tmp}/meta-harness-{run}",
+        "proposer": {
+          "factory": "honing.e2e.meta_harness:claude_code",
+          "args": {
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "timeout_seconds": 2400,
+            "tools": [
+              "Read",
+              "Glob",
+              "Grep",
+              "Write",
+              "Edit"
+            ],
+            "settings": {
+              "permissions": {
+                "deny": [
+                  "Read(~/**)",
+                  "Edit(~/**)",
+                  "Read(//mnt/**)",
+                  "Edit(//mnt/**)",
+                  "Read(/{root}/**)",
+                  "Edit(/{root}/**)"
+                ]
+              }
+            }
+          }
+        },
+        "traces": {
+          "factory": "honing.backends.griddly.e2e:trace_source"
+        },
+        "trace_max_tokens": 9000,
+        "trace_before_seconds": 100,
+        "trace_after_seconds": 0
+      }
+    },
+    "trainer": {
+      "factory": "tests.fakes.pipeline:trainer"
+    },
+    "data": {
+      "factory": "tests.fakes.pipeline:data"
+    },
+    "scorer": {
+      "factory": "tests.fakes.pipeline:scorer"
+    },
+    "selector": {
+      "factory": "tests.fakes.pipeline:selector"
+    },
+    "editor": {
+      "factory": "tests.fakes.pipeline:editor"
+    },
+    "quantizer": {
+      "factory": "tests.fakes.pipeline:quantizer"
+    },
+    "telemetry": {
+      "factory": "tests.fakes.pipeline:telemetry"
+    }
+  },
+  "schedule": [
+    {
+      "kind": "harness"
+    },
+    {
+      "kind": "harness"
+    },
+    {
+      "kind": "harness"
+    }
+  ]
+}

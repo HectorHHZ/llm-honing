@@ -1,0 +1,438 @@
+{
+ "format": "honing-warmup",
+ "game": "griddly-spiders",
+ "pulls": [
+  {
+   "arm": "gepa",
+   "cost": {
+    "api_usd": 0.5088156,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 0.5249919202959028,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "nothing_found",
+   "start": "warmup/clean"
+  },
+  {
+   "arm": "meta_harness",
+   "cost": {
+    "api_usd": 1.829517,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 1.8718036886328473,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "nothing_found",
+   "start": "warmup/clean"
+  },
+  {
+   "arm": "sft",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 4.128635685364457,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "rejected",
+   "start": "warmup/clean"
+  },
+  {
+   "arm": "grpo",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 0.5276458940495892,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "rejected",
+   "start": "warmup/clean"
+  },
+  {
+   "arm": "direction_edit",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 0.09325108220774887,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "rejected",
+   "start": "warmup/clean"
+  },
+  {
+   "arm": "gepa",
+   "cost": {
+    "api_usd": 1.332985,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 1.3559912610861111,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "nothing_found",
+   "start": "warmup/weights-early"
+  },
+  {
+   "arm": "meta_harness",
+   "cost": {
+    "api_usd": 2.1345516,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 2.1711371126429166,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "nothing_found",
+   "start": "warmup/weights-early"
+  },
+  {
+   "arm": "sft",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 4.071939070836978,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.14,
+   "outcome": "published",
+   "start": "warmup/weights-early"
+  },
+  {
+   "arm": "grpo",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 2.6738427579245116,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "rejected",
+   "start": "warmup/weights-early"
+  },
+  {
+   "arm": "direction_edit",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 0.08417062565115177,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "rejected",
+   "start": "warmup/weights-early"
+  },
+  {
+   "arm": "gepa",
+   "cost": {
+    "api_usd": 2.709142,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 2.832054432415,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "nothing_found",
+   "start": "warmup/weights-untrained"
+  },
+  {
+   "arm": "meta_harness",
+   "cost": {
+    "api_usd": 3.1582844000000003,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 3.377894490594306,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "nothing_found",
+   "start": "warmup/weights-untrained"
+  },
+  {
+   "arm": "sft",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 4.074172077476461,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.5,
+   "outcome": "published",
+   "start": "warmup/weights-untrained"
+  },
+  {
+   "arm": "grpo",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 4.208378238925296,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "rejected",
+   "start": "warmup/weights-untrained"
+  },
+  {
+   "arm": "direction_edit",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 0.24712855301422273,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "rejected",
+   "start": "warmup/weights-untrained"
+  },
+  {
+   "arm": "gepa",
+   "cost": {
+    "api_usd": 1.3610890000000002,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 1.4019709282681252,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "nothing_found",
+   "start": "warmup/gem-hidden"
+  },
+  {
+   "arm": "meta_harness",
+   "cost": {
+    "api_usd": 1.4524244,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 1.5604668155534496,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.22,
+   "outcome": "published",
+   "start": "warmup/gem-hidden"
+  },
+  {
+   "arm": "sft",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 4.077073475990264,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.22,
+   "outcome": "published",
+   "start": "warmup/gem-hidden"
+  },
+  {
+   "arm": "grpo",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 4.023662051338081,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "rejected",
+   "start": "warmup/gem-hidden"
+  },
+  {
+   "arm": "direction_edit",
+   "cost": {
+    "api_usd": 0.0,
+    "episodes": {
+     "demonstration": 0,
+     "gate": 0,
+     "method": 0,
+     "rollout": 0
+    },
+    "gpu_seconds": 0.0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "serving_gpu_seconds": 0.0,
+    "usd": 0.14592204406508244,
+    "wall_seconds": 0.0
+   },
+   "gain": 0.0,
+   "outcome": "rejected",
+   "start": "warmup/gem-hidden"
+  }
+ ],
+ "source": {
+  "laptop_gpu_hour_usd": 0.25,
+  "note": "Exp 1 warm-up group: gate gain when published, else 0; cost priced in USD",
+  "server_gpu_hour_usd": 1.0
+ },
+ "starts": [
+  "warmup/clean",
+  "warmup/weights-early",
+  "warmup/weights-untrained",
+  "warmup/gem-hidden"
+ ],
+ "version": 1
+}

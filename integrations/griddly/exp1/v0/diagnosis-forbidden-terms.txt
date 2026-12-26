@@ -1,0 +1,14 @@
+weights-early
+weights-untrained
+untrained
+no-spiders
+observed_objects
+epoch
+pilot
+exp1
+81d28132
+b4c931e6
+b67988c3
+h-700950870662e46c
+h-8acca1670ab37f0b
+h-c8a26ec8aeb3b860
