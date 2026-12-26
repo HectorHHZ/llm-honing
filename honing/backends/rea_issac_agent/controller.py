@@ -12,6 +12,28 @@ from honing.backends.rea_issac_agent.geometry import move_changes_position
 from integrations.rea_issac.engine import overlaps
 
 MODEL_DOOR_CHOICE = "model-door-choice-v1"
+DOOR_DIRECTIONS = {(-1, 0): "west", (1, 0): "east", (0, -1): "north", (0, 1): "south"}
+
+
+def _risks_other_exit(observation: dict[str, Any], selected: dict[str, Any], action: dict[str, Any]) -> bool:
+    """Bound a three-tick pickup step against every unselected open door's trigger."""
+    target = DOOR_DIRECTIONS.get((selected["move_x"], selected["move_y"]))
+    player = observation["player"]
+    # A boots pickup can accelerate the last two ticks. Rocks can only shorten an axis step.
+    boots = sum(item.get("item") == "boots" for item in observation["room"]["pickups"])
+    travel = (3 * player["speed"] + 2 * boots * 18) / observation["fps"]
+    for door in observation["doors"]:
+        if not door["open"] or door["direction"] == target:
+            continue
+        axis, cross = ("x", "y") if door["direction"] in ("east", "west") else ("y", "x")
+        sign = 1 if door["direction"] in ("east", "south") else -1
+        if (
+            sign * action["move_" + axis] > 0
+            and abs(player[axis] - door[axis]) <= 8 + travel
+            and abs(player[cross] - door[cross]) < 28 + travel
+        ):
+            return True
+    return False
 
 
 def _collect_loot(observation: dict[str, Any]) -> dict[str, Any] | None:
@@ -119,8 +141,7 @@ def _door_entry_nudge(observation: dict[str, Any], action: dict[str, Any]) -> di
 
 def _follow_model_door(observation: dict[str, Any], selected: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """Execute a model-selected door target with deterministic short movement."""
-    targets = {(-1, 0): "west", (1, 0): "east", (0, -1): "north", (0, 1): "south"}
-    direction = targets.get((selected["move_x"], selected["move_y"]))
+    direction = DOOR_DIRECTIONS.get((selected["move_x"], selected["move_y"]))
     door = next((entry for entry in observation["doors"] if entry["direction"] == direction and entry["open"]), None)
     action = {**selected, "move_x": 0, "move_y": 0}
     if door is None:
@@ -176,10 +197,20 @@ def _follow_model_door(observation: dict[str, Any], selected: dict[str, Any]) ->
 
 
 class AgentController:
+    def __init__(self) -> None:
+        self.skipped_room: str | None = None
+
     def apply(self, observation: dict[str, Any], selected: dict[str, Any]) -> tuple[dict[str, Any], str]:
         if observation["room"]["enemies"] or not observation["room"]["cleared"]:
             return selected.copy(), "model_direct_combat"
-        loot = _collect_loot(observation)
-        if loot is not None:
-            return loot, "post_clear_pickup"
+        room = observation["room"]
+        if self.skipped_room != room.get("id"):
+            self.skipped_room = None
+        if self.skipped_room is None:
+            loot = _collect_loot(observation)
+            if loot is not None:
+                if not _risks_other_exit(observation, selected, loot):
+                    return loot, "post_clear_pickup"
+                # Finish the selected route instead of oscillating back toward unsafe loot.
+                self.skipped_room = room["id"]
         return _follow_model_door(observation, selected)

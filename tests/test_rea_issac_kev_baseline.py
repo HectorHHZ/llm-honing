@@ -244,6 +244,15 @@ def test_checkpoint_manifest_is_portable_and_rejects_changed_files(
         checkpoint_module.verify_serving_manifest(manifest_path)["adapter_config_sha256"]
         == files["adapter_config.json"]
     )
+    (checkpoint_dir / "head.pt").write_bytes(b"portable")
+    monkeypatch.setattr(checkpoint_module, "PORTABLE_HEAD", hashlib.sha256(b"portable").hexdigest())
+    portable = checkpoint_module.weights_checksum(checkpoint_dir)
+    monkeypatch.setattr(checkpoint_module, "PORTABLE_REVISION", portable)
+    with pytest.raises(ValueError, match="manifest differs"):
+        checkpoint_module.verify_serving_manifest(manifest_path)
+    checkpoint_module.write_manifest(checkpoint_dir, manifest_path)
+    assert json.loads(manifest_path.read_text())["revision"] == portable
+    checkpoint_module.verify_serving_manifest(manifest_path)
     (checkpoint_dir / "adapter_config.json").write_bytes(b"changed")
     with pytest.raises(ValueError, match=r"adapter_config\.json"):
         checkpoint_module.verify_serving_manifest(manifest_path)
@@ -255,43 +264,49 @@ def test_checkpoint_manifest_is_portable_and_rejects_changed_files(
 
 @pytest.mark.unit
 def test_model_server_verifies_checkpoint_before_loading(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from honing.backends.jev import server as jev_server
+    from contextlib import nullcontext
+    from unittest.mock import MagicMock
 
     events: list[object] = []
     manifest = tmp_path / "checkpoint.local.json"
-    monkeypatch.setattr(model_server_module, "verify_serving_manifest", lambda path: events.append(path) or {})
-    monkeypatch.setattr(jev_server, "main", lambda argv: events.append(argv))
-    model_server_module.main(
-        [
-            "--checkpoint-manifest",
-            str(manifest),
-            "--pins",
-            "pins.json",
-            "--kev-source",
-            "kev",
-            "--gpu",
-            "2",
-        ]
+    config = tmp_path / "adapter_config.json"
+    config.write_bytes(b"original")
+    data = {"manifest_sha256": "pin", "adapter_config_sha256": hashlib.sha256(config.read_bytes()).hexdigest()}
+    model = model_server_module.VerifiedKev(None, None, {"path": str(tmp_path), "trainingManifestSha256": "pin"}, 1, 1)
+    assert "path" not in model.metadata
+    monkeypatch.setattr(model_server_module, "verify_serving_manifest", lambda path: events.append(path) or data)
+    monkeypatch.setattr(
+        model_server_module.VerifiedKev, "load", lambda settings: events.append(settings.model) or nullcontext(model)
     )
-    assert events[0] == manifest
-    assert events[1][:4] == ["--family", "kev", "--model", "kev-4b"]
+    service = MagicMock(url="http://localhost")
+    monkeypatch.setattr(model_server_module, "DecisionServer", lambda address, model: nullcontext(service))
+    argv = ["--checkpoint-manifest", str(manifest), "--pins", "pins.json", "--kev-source", "kev", "--gpu", "0"]
+    model_server_module.main(argv)
+    assert events == [manifest, "kev-4b"]
+    service.serve.assert_called_once()
+    config.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="changed while loading"):
+        model_server_module.main(argv)
+    service.serve.assert_called_once()
 
 
 @pytest.mark.unit
-def test_episode_check_rejects_changed_adapter_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    checkpoint_dir = tmp_path / "checkpoint"
-    checkpoint_dir.mkdir()
-    (checkpoint_dir / "adapter_config.json").write_bytes(b"changed")
+def test_episode_check_rejects_changed_adapter_config(monkeypatch: pytest.MonkeyPatch) -> None:
     expected = hashlib.sha256(b"original").hexdigest()
     monkeypatch.setattr(agent_match_module, "FILES", {"adapter_config.json": expected})
     monkeypatch.setattr(agent_match_module, "REVISION", "test")
 
     class Service:
-        def health(self) -> dict[str, Any]:
-            return {"metadata": {"revision": "test", "weightsSha256": "test", "path": str(checkpoint_dir)}}
+        digest = expected
 
+        def health(self) -> dict[str, Any]:
+            return {"metadata": {"revision": "test", "weightsSha256": "test", "adapterConfigSha256": self.digest}}
+
+    service = Service()
+    agent_match_module._checked_health(service, "test")
+    service.digest = "bad"
     with pytest.raises(ValueError, match=r"adapter_config\.json changed"):
-        agent_match_module._checked_health(Service(), "test")
+        agent_match_module._checked_health(service, "test")
 
 
 @pytest.mark.unit
@@ -398,6 +413,21 @@ def test_proxy_records_and_audits_a_complete_game(tmp_path: Path) -> None:
         )
         assert result["tick"] == 12
         assert audit_agent_run(run_dir)["verified"]
+        metadata_path = run_dir / "agent.json"
+        metadata = json.loads(metadata_path.read_text())
+        assert metadata["observation_profile"] == "two-map-tactics"
+        metadata["served_model"]["metadata"]["weightsSha256"] = "replaced"
+        metadata_path.write_text(json.dumps(metadata))
+        with pytest.raises(ValueError, match="agent metadata"):
+            audit_agent_run(run_dir)
+        metadata["served_model"]["metadata"]["weightsSha256"] = "test"
+        metadata_path.write_text(json.dumps(metadata))
+        decisions = run_dir / "decisions.jsonl"
+        rows = [json.loads(line) for line in decisions.read_text().splitlines()]
+        del rows[0]["response"]["agentProxy"]
+        decisions.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        with pytest.raises(ValueError, match="agent decision"):
+            audit_agent_run(run_dir)
         Handler.revision = "changed"
         with pytest.raises(ValueError, match="expected Kev checkpoint"):
             run_agent_match(
@@ -411,3 +441,158 @@ def test_proxy_records_and_audits_a_complete_game(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("coin", [False, True])
+def test_pickup_never_changes_selected_exit(coin: bool) -> None:
+    engine = Engine(1)
+    engine.current = "-1,0"
+    engine.room.update(visited=True, cleared=True, enemies=[], pickups=[])
+    engine.player.update(x=585, y=184)
+    if coin:
+        engine._drop(engine.room, "coin", 594, 205)
+    selected = {"move_x": 0, "move_y": -1, "shoot_x": 0, "shoot_y": 0, "bomb": False}
+    controller = AgentController()
+    assert {"north", "east"} <= {door["direction"] for door in engine.observe()["doors"] if door["open"]}
+    for i in range(50):
+        action, reason = controller.apply(engine.observe(), selected)
+        if i == 0:
+            assert reason == "model_selected_door_skill"
+        engine.step(action, 3)
+        if i == 0:
+            assert engine.current == "-1,0"
+        if engine.current != "-1,0":
+            break
+    assert engine.current == "-1,-1"
+
+
+def _reply(request: dict[str, Any], **choices: str) -> dict[str, Any]:
+    return {
+        "id": request["id"],
+        "stateText": request["parts"]["essential"][0],
+        "trimmed": [],
+        "tokenAudit": {},
+        "answers": {
+            name: {
+                "choice": choices[name],
+                "probabilities": {key: float(key == choices[name]) for key in q["criteria"]},
+            }
+            for name, q in request["questions"].items()
+        },
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("x,y", [(320, 50), (598, 208), (320, 366), (42, 208), (310, 204)])
+def test_warden_tactics_keep_all_moves_and_apply_only_the_model_choice(x: int, y: int) -> None:
+    from honing.backends.rea_issac.catalog import DIRECTIONS
+
+    state = Engine(1002, 1800).observe()
+    state["player"].update(x=x, y=y)
+    state["room"].update(
+        kind="boss",
+        cleared=False,
+        rocks=[],
+        enemies=[{"id": "boss", "kind": "boss", "x": 430, "y": 208, "radius": 26, "health": 125}],
+    )
+    side = 1 if x < 320 else -1
+    state["bullets"] = [
+        {"x": x + side * 15, "y": y, "vx": -side * 125, "vy": 0, "life": 12, "radius": 4, "hostile": True},
+        {"x": x - 24, "y": y, "vx": 0, "vy": 84, "life": 2, "radius": 4, "hostile": True},
+    ]
+    before = json.dumps(state)
+    request = make_request(state, ReaIssacScenario(1002, 1800, 3), parse_harness(seed_harness(HARNESS)), [])
+    session = agent_match_module.AgentSession(agent_match_module.TWO_MAP_TACTICS)
+    model, plans = session.prepare(request, state)
+    assert model and plans and len(plans) == 11
+    assert {moves[0] for moves in plans.values()} == set(DIRECTIONS)
+    assert model["id"] == "rea-issac-t0" and "seed" not in json.dumps(model)
+    assert model["questions"]["shoot"] == request["questions"]["shoot"]
+    assert model["questions"]["bomb"] == request["questions"]["bomb"]
+    options = model["questions"]["tactic"]
+    assert "NONE | 1 |" in options["instructions"]
+    assert ("First 3 ticks: blocked" in str(options)) == (x != 310)
+    for tactic, moves in plans.items():
+        reply = _reply(model, tactic=tactic, shoot="NW", bomb="YES")
+        proxy, record = session.apply(request, state, model, plans, reply)
+        dx, dy = DIRECTIONS[moves[0]]
+        assert (
+            record["executed_action"]
+            == record["selected_action"]
+            == {"move_x": dx, "move_y": dy, "shoot_x": -1, "shoot_y": -1, "bomb": True}
+        )
+        assert record["model_response"] == reply
+        assert "tactic" in record["model_response"]["answers"]
+        assert proxy["agentProxy"] == "executed-action-only"
+    assert before == json.dumps(state)
+
+
+@pytest.mark.unit
+def test_stall_only_adds_information_after_unproductive_stationary_shots() -> None:
+    state = Engine(123, 1800).observe()
+    state["player"].update(x=250, y=150)
+    state["room"].update(
+        kind="combat",
+        cleared=False,
+        rocks=[],
+        enemies=[{"id": "enemy", "kind": "chaser", "x": 420, "y": 215, "radius": 13, "health": 10}],
+    )
+    session = agent_match_module.AgentSession(agent_match_module.TWO_MAP_TACTICS)
+    harness = parse_harness(seed_harness(HARNESS))
+    for tick in range(0, 25, 3):
+        state["tick"] = tick
+        state["metrics"]["shots"] = tick // 6
+        request = make_request(state, ReaIssacScenario(123, 1800, 3), harness, [])
+        observation = agent_match_module._observation(request)
+        model, plans = session.prepare(request, observation)
+        assert model and plans is None and model["questions"] == request["questions"]
+        text = model["parts"]["essential"][0]
+        assert ("Before this window" in text) == (tick >= 18)
+        if tick >= 18:
+            assert "S | 12 | E" in text
+        _, record = session.apply(request, observation, model, plans, _reply(model, move="NONE", shoot="E", bomb="NO"))
+        assert record["selected_action"] == record["executed_action"]
+
+
+@pytest.mark.unit
+def test_preflight_refuses_same_revision_with_wrong_weights(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from honing.backends.rea_issac.model import DecisionClient
+
+    monkeypatch.setattr(
+        DecisionClient,
+        "health",
+        lambda self: {"metadata": {"revision": checkpoint_module.PORTABLE_REVISION, "weightsSha256": "b" * 64}},
+    )
+    out = tmp_path / "run"
+    with pytest.raises(ValueError, match="expected Kev checkpoint"):
+        preflight_module.run_preflight("http://127.0.0.1", out, seeds=(123,))
+    assert not out.exists()
+
+
+@pytest.mark.functional
+def test_bad_reply_is_preserved_without_a_fallback(tmp_path: Path) -> None:
+    import urllib.error
+
+    from honing.backends.rea_issac.model import DecisionClient
+
+    class Invalid(DecisionClient):
+        def health(self) -> dict[str, Any]:
+            return {"ready": True, "metadata": {"revision": "test", "weightsSha256": "test"}}
+
+        def _request(self, route: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+            return {"id": "wrong-id", "answers": {}}
+
+    request = make_request(Engine(123).observe(), ReaIssacScenario(123), parse_harness(seed_harness(HARNESS)), [])
+    path = tmp_path / "agent_decisions.jsonl"
+    with (
+        agent_match_module._agent_server(
+            Invalid("http://localhost"), path, agent_match_module.TWO_MAP_TACTICS, "test"
+        ) as (url, _),
+        pytest.raises(urllib.error.HTTPError, match="502"),
+    ):
+        DecisionClient(url).decide(request)
+    rejected = json.loads((tmp_path / "rejected.json").read_text())
+    assert rejected["reply"]["id"] == "wrong-id" and rejected["model_request"]["id"] == "rea-issac-t0"
+    assert rejected["request_id"] == request["id"] and "context" in rejected["reason"]
+    assert not path.exists()

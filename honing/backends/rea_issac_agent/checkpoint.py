@@ -10,6 +10,9 @@ from pathlib import Path
 from honing.backends.jev.kev import weights_checksum
 
 REVISION = "6f7043d0702a16292d5f6de947eb7b5237faa17d40fb0cf9900125effcebb8eb"
+# The export omits two training-machine paths from head.pt. All tensor values are identical.
+PORTABLE_REVISION = "3ef8535cb872d256cfb60fc08f13e4e865efe7f8487d1411d48c8f4d68e7221e"
+PORTABLE_HEAD = "8973f5d534eeabc879c8d40f73cf4d62091770da04e127551d3b2fbac6151592"
 SOURCE_REVISION = "45923b7a3460b6d36358e2e143455902c1eb856b"
 PARENT_REVISION = "139fdd94f1b6a6ad80cc15e08fcb99cac885a101"
 FILES = {
@@ -22,26 +25,30 @@ FILES = {
 }
 
 
-def verify_checkpoint(checkpoint_dir: Path) -> None:
+def verify_checkpoint(checkpoint_dir: Path) -> str:
+    revision = REVISION
     for name, expected in FILES.items():
         digest = hashlib.sha256()
         with (checkpoint_dir / name).open("rb") as stream:
             for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
                 digest.update(chunk)
-        if digest.hexdigest() != expected:
+        if name == "head.pt" and digest.hexdigest() == PORTABLE_HEAD:
+            revision = PORTABLE_REVISION
+        elif digest.hexdigest() != expected:
             raise ValueError(f"checkpoint file has the wrong SHA-256: {name}")
-    if weights_checksum(checkpoint_dir) != REVISION:
+    if weights_checksum(checkpoint_dir) != revision:
         raise ValueError("Kev adapter and head checksum mismatch")
+    return revision
 
 
 def write_manifest(checkpoint_dir: Path, manifest_out: Path) -> None:
-    verify_checkpoint(checkpoint_dir)
+    revision = verify_checkpoint(checkpoint_dir)
     manifest = {
         "kind": "trained-kev",
         "repo": "local:rea-issac-kev-4b-baseline",
-        "revision": REVISION,
+        "revision": revision,
         "path": str(checkpoint_dir.resolve()),
-        "weightsSha256": REVISION,
+        "weightsSha256": revision,
         "parent": {"repo": "jaredpalmer/kev-4b", "revision": PARENT_REVISION},
         "sourceRevision": SOURCE_REVISION,
     }
@@ -52,10 +59,12 @@ def write_manifest(checkpoint_dir: Path, manifest_out: Path) -> None:
 def verify_serving_manifest(manifest_path: Path) -> dict[str, str]:
     """Check the on-disk checkpoint immediately before the model server loads it."""
     manifest = json.loads(manifest_path.read_text())
-    if manifest.get("revision") != REVISION or manifest.get("weightsSha256") != REVISION:
+    revision = manifest.get("revision")
+    if revision not in (REVISION, PORTABLE_REVISION) or manifest.get("weightsSha256") != revision:
         raise ValueError("serving manifest does not name the selected Kev baseline")
     checkpoint_dir = Path(manifest["path"])
-    verify_checkpoint(checkpoint_dir)
+    if verify_checkpoint(checkpoint_dir) != revision:
+        raise ValueError("serving manifest differs from checkpoint")
     return {
         "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
         "adapter_config_sha256": FILES["adapter_config.json"],
@@ -68,7 +77,7 @@ def main() -> None:
     parser.add_argument("--manifest-out", type=Path, required=True)
     args = parser.parse_args()
     write_manifest(args.checkpoint_dir, args.manifest_out)
-    print(f"Verified checkpoint {REVISION}; wrote {args.manifest_out}")
+    print(f"Verified checkpoint and wrote {args.manifest_out}")
 
 
 if __name__ == "__main__":

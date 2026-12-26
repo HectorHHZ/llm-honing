@@ -1,7 +1,7 @@
 # REA-Issac ASCII map ablation (pilot)
 
-This experiment changes only the model-visible REA-Issac maps. It branches from
-the clean Kev-4B baseline at `5f96de02`; the game, public observation, model
+This experiment changes only the model-visible REA-Issac maps. It used the
+earlier three-map Kev-4B baseline. In that comparison, the game, public observation, model
 checkpoint, harness, controller, actions, and three-tick decision duration are
 unchanged. The selected checkpoint checksum is
 `6f7043d0702a16292d5f6de947eb7b5237faa17d40fb0cf9900125effcebb8eb`.
@@ -37,9 +37,7 @@ Seeds 67 and 74 were chosen because the saved baseline reached and defeated
 Warden in both. Seed 67 also contains the observed stationary segment in the
 east combat room. This is a selected two-seed pilot, not a win-rate estimate.
 Each run was checked with native replay and the agent audit. No model-visible
-request was truncated and no combat action was overridden. GPU 1 ran seed 67;
-GPU 6 ran seed 74, within the two-GPU limit. Both model services were stopped
-afterward.
+request was truncated and no combat action was overridden. Each run used the same pinned weights.
 
 ## Results
 
@@ -73,7 +71,7 @@ is promoted to the clean #184 baseline on this pilot alone.
 
 ## Evidence and exclusions
 
-The ignored local `work/rea-issac-map-ablation-20261205/` directory contains
+The original experiment retained
 all eight valid games, native replay and agent audit files, the 15 raw
 same-state requests and replies, and the first attempts. The first
 footprint implementation hid projectile marks inside its 3×3 area. Its two

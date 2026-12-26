@@ -1,124 +1,133 @@
-# REA-Issac clean agent baseline for #184
+# REA-Issac Kev-4B baseline for #184
 
-This PR packages the current **single Kev-4B agent** as the clean agent to use
-before constructing #184's harness, weights, and controller faults. It does not
-claim the 40-game fault dataset or the read/probe diagnosis results. The
-checkpoint is **not in Git**; its public download location is pending upload.
-Until that link is added, a reviewer with the six checkpoint files can run the
-commands below, but a new reviewer cannot download the exact weights from this
-PR alone. Reproducing the training from scratch also needs the branch-rollout
-data, which is not yet publicly released.
+The default agent uses a single Kev-4B checkpoint. The model chooses movement,
+shooting and bombs every three ticks. The controller executes all three combat
+inputs unchanged. Game time pauses during inference. A run ends on victory,
+death or the 1,800-tick limit. The frozen engine SHA-256 is
+`36b71568a5016503ed619d85df365f66ce810966d04cb111afd24ce70082e651`.
 
-## Frozen agent
+## What the model sees
 
-- Game: `integrations/rea_issac/engine.py` SHA-256
-  `36b71568a5016503ed619d85df365f66ce810966d04cb111afd24ce70082e651`.
-  The game code, public observation API, and existing harness, controller,
-  and model services on `main` are unchanged by this PR.
-- Model: one Kev-4B service, pinned Kev source revision in
-  `integrations/ra2/pins.json`, checkpoint adapter/head checksum
-  `6f7043d0702a16292d5f6de947eb7b5237faa17d40fb0cf9900125effcebb8eb`.
-- Input: additive game-specific ASCII-v6 renderer. It gives the model a floor
-  map, full room map, nearby bullet/enemy map, shooting lanes, spacing facts,
-  and movement previews from the frozen public observation. The selected
-  safe-lanes harness lives **only** in this new agent package.
-- Controller: the model chooses movement, shooting, and bomb input every three
-  ticks during combat. The controller executes these combat choices exactly.
-  In a cleared room the model chooses an open door once, and code follows
-  that selected door until entry. It cannot choose a different door. Code may
-  collect available loot after combat, before following the chosen door.
-- Task: defeat the Warden, 1,800-tick limit, three ticks per model combat
-  decision. The server pauses game time during inference.
+- The `two-map-tactics` profile shows a floor map and a full-room detail map with a 3×3
+  `B` footprint for Warden. Requests omit the reset seed, including in the ID.
+  Replay metadata keeps it. The legacy ASCII profiles remain available by name
+  for [map comparisons](MAP_ABLATION.md).
+- In ordinary combat, three missed stationary shots, 18 ticks of unchanged enemy
+  positions and no current or three-tick shot lane trigger an extra table. For
+  120 ticks it shows the first alignment for each direction up to 45 ticks out.
+  The model can still choose any move.
+- In every Warden decision the model sees 11 plans with all eight first directions
+  and standing still. The table shows possible contact with visible bullets,
+  spacing and shot lanes. If a direction is blocked, the menu shows actual
+  projected displacement on every option. Previews keep enemies stationary and
+  omit future shots. Only the first three ticks execute, then the model chooses
+  again. No code steers around bullets.
+- After combat, the model picks an open door. The controller may collect free loot
+  and follow that choice. It skips loot for the rest of the route if the pickup
+  step could enter another open door. It discards the route on room change or combat.
 
-## Prepare the environment and checkpoint
+## Run on another machine
 
-From the repository root, use the existing Kev setup script. It installs the
-repository and Kev runtime, checks out the pinned Kev source, and downloads
-the pinned public base model. Choose one model to avoid unnecessary downloads:
+Use Linux, Python 3.12, Git, uv and a free CUDA GPU. Start from this checkout.
+The two terminals below can use different Python environments. The client needs
+the agent package and the decision URL. Only the server needs the checkpoint
+and Kev source. The default listener is loopback. Use a tunnel for a remote client.
 
-```sh
-KEV_MODELS=kev-4b integrations/ra2/scripts/setup-kev.sh
-KEV_PYTHON="$PWD/integrations/ra2/.cache/kev-env/bin/python"
-KEV_SOURCE_DIR="$PWD/integrations/ra2/deps/kev"
-```
+The **external weight bundle** is `rea-issac-kev-4b.tar.gz`, SHA-256
+`3f630a1ac7fd270d7bb5628b7b55d31603c6fbf5dd56fd2fafe2a110640b39b9`.
+Obtain it from the experiment owner. A public download link is pending.
+It contains `rea-issac-kev-4b/{adapter_model.safetensors,head.pt,adapter_config.json,chat_template.jinja,tokenizer.json,tokenizer_config.json}`.
+The agent also needs the public base model. The checkpoint, private training
+manifest and raw gameplay recordings stay outside Git.
 
-Download the six files below into any directory. Use the exact relative
-layout; their SHA-256 values are pinned in `checkpoint.py`:
+### Server
 
-```text
-checkpoint/
-├── adapter_model.safetensors
-├── head.pt
-├── adapter_config.json
-├── chat_template.jinja
-├── tokenizer.json
-└── tokenizer_config.json
-```
-
-Run from the repository root. All paths are **your own**; the generated
-manifest is local and belongs under ignored `work/`, not in a commit:
+Set `CHECKPOINT_ARCHIVE` to the downloaded file and `GPU_ID` to a free device on this
+machine. The existing setup script installs Kev and caches the pinned public
+models from [pins.json](../../../integrations/ra2/pins.json). Use the command
+below from the repository root. The example uses a temporary working directory.
+Run the manifest generator again after moving the files.
 
 ```sh
-"$KEV_PYTHON" -m honing.backends.rea_issac_agent.checkpoint \
-  --checkpoint-dir "$CHECKPOINT_DIR" \
-  --manifest-out work/rea-issac-kev-baseline/checkpoint.local.json
+: "${CHECKPOINT_ARCHIVE:?Set CHECKPOINT_ARCHIVE to the local rea-issac-kev-4b.tar.gz file}"
+: "${GPU_ID:?Choose a free local GPU}"
+echo "3f630a1ac7fd270d7bb5628b7b55d31603c6fbf5dd56fd2fafe2a110640b39b9  $CHECKPOINT_ARCHIVE" | sha256sum -c -
+work=$(mktemp -d)
+tar -xzf "$CHECKPOINT_ARCHIVE" -C "$work"
+KEV_MODELS=kev-4b bash integrations/ra2/scripts/setup-kev.sh
+py="$PWD/integrations/ra2/.cache/kev-env/bin/python"
+"$py" -m honing.backends.rea_issac_agent.checkpoint \
+  --checkpoint-dir "$work/rea-issac-kev-4b" --manifest-out "$work/checkpoint.local.json"
+"$py" -m honing.backends.rea_issac_agent.model_server \
+  --pins integrations/ra2/pins.json --kev-source "$PWD/integrations/ra2/deps/kev" \
+  --checkpoint-manifest "$work/checkpoint.local.json" --gpu "$GPU_ID" --dtype bf16 --port 0
 ```
 
-The verifier checks every file, then the Kev adapter/head checksum. The
-serving manifest it writes contains the local absolute checkpoint path, so
-the repository contains no machine-specific paths.
+The server prints its URL when ready. The verifier checks all six files before
+creating the local manifest and again at load. The server reports the adapter
+config SHA-256 without exposing its path. Before and after each game the client
+checks this hash, the model revision and the adapter/head checksum.
 
-## Run the same agent
+The original adapter/head checksum is
+`6f7043d0702a16292d5f6de947eb7b5237faa17d40fb0cf9900125effcebb8eb`.
+The portable export omits `init_source.init_from` and `init_source.resolved` in
+`head.pt`. All 1,311,232 head tensor elements and the adapter bytes match.
+The resulting adapter/head checksum is
+`3ef8535cb872d256cfb60fc08f13e4e865efe7f8487d1411d48c8f4d68e7221e`.
+[checkpoint.py](checkpoint.py) pins both representations. A run records the
+exact revision it used.
 
-Use Python 3.12 on Linux and a CUDA-capable GPU with enough free memory. The
-original comparison used an RTX A6000 with BF16. A related training run used
-about 18.1 GiB; the exact minimum inference memory has not been measured.
+### Client and offline audit
+
+Set `DECISION_SERVER` to the printed URL. This command pins the portable export.
+Use the original checksum for the original files. Omitting `--expected-revision`
+allows either pin at batch start and fixes that revision for the entire batch.
 
 ```sh
-"$KEV_PYTHON" -m honing.backends.rea_issac_agent.model_server \
-  --dtype bf16 \
-  --pins integrations/ra2/pins.json --kev-source "$KEV_SOURCE_DIR" \
-  --checkpoint-manifest work/rea-issac-kev-baseline/checkpoint.local.json \
-  --gpu "$GPU_ID" --port 8000
+: "${DECISION_SERVER:?Set DECISION_SERVER to the server URL}"
+client=$(mktemp -d)
+uv venv --python 3.12 "$client/venv"
+py="$client/venv/bin/python"
+uv pip install --python "$py" --no-deps .
+"$py" -I -m honing.backends.rea_issac_agent.model_preflight \
+  --decision-server "$DECISION_SERVER" --out "$client/results" --seeds 934 \
+  --expected-revision 3ef8535cb872d256cfb60fc08f13e4e865efe7f8487d1411d48c8f4d68e7221e
+cat "$client/results/summary.json"
+"$py" -I -m honing.backends.rea_issac.replay "$client/results/s934-model"
+"$py" -I -c 'import sys; from pathlib import Path; from honing.backends.rea_issac_agent.match import audit_agent_run; print(audit_agent_run(Path(sys.argv[1])))' "$client/results/s934-model"
 ```
 
-This agent-specific launcher rechecks all six checkpoint files immediately
-before Kev loads them, including `adapter_config.json`. Each game checks the
-service's revision and weight checksum before and after play, checks the
-reported checkpoint path's adapter config, and records service metadata and
-the config hash in `agent.json` for offline audit.
+The last two commands run offline. The frozen match recorder stores the
+executed primitive as a one-hot proxy reply marked `agentProxy`. Use
+`agent_decisions.jsonl` for the actual request, reply, full option probabilities,
+selected and executed actions and controller reason. Door continuations refer to
+the original decision tick. A rejected model answer stops the run and is saved
+with its request and reason in `rejected.json`. The audit rebuilds the inputs and
+checks the original probabilities, action mapping, execution, metadata and replay.
+Use the recording revision for older runs. Exact Linux state hashes can differ
+on other math libraries.
 
-In another terminal, with the same checkout and Python environment:
+## Baseline verification
 
-```sh
-"$KEV_PYTHON" -m honing.backends.rea_issac_agent.model_preflight \
-  --decision-server http://127.0.0.1:8000 \
-  --out work/rea-issac-kev-baseline/seeds-67-74 \
-  --seeds 67 68 69 70 71 72 73 74
-```
+The eight selected historical games used seeds 916, 919, 921, 923, 927, 928,
+930 and 934. Replaying the saved replies from reset matched 1,319 requests
+apart from the seed-free ID, all 2,046 executed actions and all eight final
+state hashes on Linux. This includes 1,293 combat choices and 771 Warden choices.
+All eight won, with 13 HP lost to Warden bullets and zero overlap ticks.
+These seeds informed development. This sample cannot estimate a fresh win rate.
 
-The runner refuses a changed engine or checkpoint revision, saves each full
-game under ignored `work/`, runs native replay and the adapter provenance
-audit, and writes `summary.json`. Use a fresh output directory for each run.
-Exact floating-point state hashes were reproduced on the original Linux
-host; cross-platform bit-for-bit hashes are not established.
+A fresh BF16 run of seed 934 with the portable files won at tick 723 with
+4 HP. All 180 Kev calls matched the saved probabilities at the reported
+precision. The replay verified 241 actions including 178 unchanged combat
+choices. The final hash was
+`17adc9afa582fb621d257494a854dc0d01d27f9f1490398133d91be19985dd7c`.
+The check used Python 3.12.13, torch 2.8.0, transformers 5.22.1, peft 0.21.2,
+accelerate 1.15.0 and one RTX A6000. The client used a clean wheel installation.
+The server reused a prepared CUDA runtime and cached public base model.
 
-An optional two-map input is available by adding
-`--observation-profile ascii-v6-two-map-boss-footprint` to the preflight
-command. It keeps the floor map, replaces the other two maps with one full-room
-detail map, and draws Warden with the existing `B` symbol over 3×3 cells.
-The default remains `ascii-v6` (three maps, single-cell Warden). Both inputs
-use the same checkpoint, combat actions, harness, and game API.
+## Historical three-map pilot and weight provenance
 
-The two-map pilot with the selected checkpoint completed seeds 75–82: five
-Warden wins, two losses, and one tick-limit run. All eight passed native replay
-and agent audit. There is no same-seed three-map control for these eight games,
-so this pilot does not establish that two maps improve the baseline. The
-recordings remain in experiment storage and are not included in this PR.
-
-## Observed pilot result
-
-The original `5f96de02` agent was compared with its parent spacing checkpoint on
+The original three-map agent was compared with its parent spacing checkpoint on
 eight untouched seeds (67–74) using the same harness and controller. Seeds
 71–74 were collected as a separate post-hoc replication. The source games
 and full audit remain in experiment storage; recordings are intentionally
@@ -157,15 +166,9 @@ equivalent metrics and the protocol are the current training evidence. The
 public training data and exact source checkpoint download still need release
 before independent retraining is possible.
 
-## Next steps before #184 sampling
+## Scope
 
-1. Publish the selected checkpoint and exact checksum at a stable versioned
-   URL; add that URL here and verify a fresh download.
-2. Publish the training data and source checkpoints if retraining from scratch
-   is required for the baseline release.
-3. Preflight the separate one-room, two-room, and boss tasks, then construct
-   and validate each single-component fault. The 40-game attribution dataset
-   and read/probe diagnosis remain separate #184 deliverables.
-
-This PR changes only a REA-Issac-specific adapter. No generic pipeline
-module changed, so cross-game diagnostic accuracy was not tested here.
+Follow-up work is tracked in #184. Bounded tasks, fault injection, 40 episodes
+and paired read/probe diagnoses remain separate. This adapter is specific to
+REA-Issac. No cross-game diagnostic accuracy was measured. Training inputs
+and parent checkpoints would also be needed to reproduce training from scratch.

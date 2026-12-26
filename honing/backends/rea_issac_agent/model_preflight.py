@@ -11,9 +11,8 @@ from typing import Any
 from honing.backends.rea_issac.harness import seed_harness
 from honing.backends.rea_issac.model import DecisionClient
 from honing.backends.rea_issac.scenarios import ReaIssacScenario
-from honing.backends.rea_issac_agent.ascii_observation_ablation import BASE, PROFILES
-from honing.backends.rea_issac_agent.checkpoint import REVISION
-from honing.backends.rea_issac_agent.match import audit_agent_run, run_agent_match
+from honing.backends.rea_issac_agent.checkpoint import PORTABLE_REVISION, REVISION
+from honing.backends.rea_issac_agent.match import PROFILES, TWO_MAP_TACTICS, audit_agent_run, run_agent_match
 
 ROOT = Path(__file__).resolve().parents[3]
 HARNESS = Path(__file__).parent / "door_choice_safe_lanes_harness"
@@ -25,8 +24,8 @@ def run_preflight(
     output: Path,
     *,
     seeds: tuple[int, ...],
-    observation_profile: str = BASE,
-    expected_revision: str = REVISION,
+    observation_profile: str = TWO_MAP_TACTICS,
+    expected_revision: str | None = None,
 ) -> dict[str, Any]:
     if not seeds or len(set(seeds)) != len(seeds):
         raise ValueError("seeds must be nonempty and distinct")
@@ -39,6 +38,10 @@ def run_preflight(
         raise ValueError("frozen engine source changed")
     scenarios = [ReaIssacScenario(seed, 1800, 3) for seed in seeds]
     metadata = DecisionClient(server_url).health()["metadata"]
+    if expected_revision is None:
+        if metadata.get("revision") not in (REVISION, PORTABLE_REVISION):
+            raise ValueError("decision service is not serving the expected Kev checkpoint")
+        expected_revision = metadata["revision"]
     if metadata.get("revision") != expected_revision or metadata.get("weightsSha256") != expected_revision:
         raise ValueError("decision service is not serving the expected Kev checkpoint")
     spec = seed_harness(HARNESS)
@@ -86,8 +89,8 @@ def main() -> None:
     parser.add_argument("--decision-server", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seeds", type=int, nargs="+", required=True)
-    parser.add_argument("--observation-profile", choices=PROFILES, default=BASE)
-    parser.add_argument("--expected-revision", default=REVISION)
+    parser.add_argument("--observation-profile", choices=PROFILES, default=TWO_MAP_TACTICS)
+    parser.add_argument("--expected-revision", choices=(REVISION, PORTABLE_REVISION))
     args = parser.parse_args()
     run_preflight(
         args.decision_server,
