@@ -196,6 +196,31 @@ def test_the_caps_count_sessions_and_a_rerun_skips_diagnosed_episodes(tmp_path: 
         make_run(AnsweringAgent(cost=None), max_usd=1.0)
 
 
+PROBING = {"probe": True, "recording": "r1", "policy_checksum": RECORDED, "reference_checksum": REFERENCE}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {**PROBING, "reference_checksum": "c" * 64},
+        {**PROBING, "reference_checksum": None},
+        {**PROBING, "recording": "r2"},
+        {"probe": False},
+    ],
+)
+def test_a_rerun_refuses_records_made_with_other_tools(tmp_path: Path, changed: dict[str, object]) -> None:
+    make_run(AnsweringAgent(), tool_settings=lambda episode: PROBING).run(EPISODES, tmp_path)
+    saved = records(tmp_path)
+    assert saved[0].probes_sha256 == sha256(json.dumps(PROBING, separators=(",", ":")))
+    unchanged = AnsweringAgent()
+    assert make_run(unchanged, tool_settings=lambda episode: PROBING).run(EPISODES, tmp_path)["status"] == "complete"
+    assert unchanged.sessions == []
+
+    with pytest.raises(ContractError, match="other tools"):
+        make_run(AnsweringAgent(), tool_settings=lambda episode: changed).run(EPISODES, tmp_path)
+
+
 @pytest.mark.unit
 def test_a_session_that_could_not_run_stops_the_run_and_is_tried_again(tmp_path: Path) -> None:
     failed = make_run(FailingAgent()).run(EPISODES, tmp_path)
@@ -402,3 +427,34 @@ def test_a_probe_answer_holding_a_forbidden_term_ends_the_session(tmp_path: Path
     assert (tmp_path / WITHHELD_FILE).exists()
     assert not list((tmp_path / "work").rglob("*.jsonl")) and not list(tmp_path.glob("*.raw.jsonl"))
     assert tools_.call("probe", {}) == (TOOLS.SESSION_OVER, True)
+
+
+@pytest.mark.functional
+def test_the_cli_refuses_to_resume_an_agent_run_whose_probe_tool_changed(tmp_path: Path) -> None:
+    """The review's case: diagnose with probes, then rerun into the same directory without them."""
+    inputs, runs, out = tmp_path / "inputs.jsonl", tmp_path / "runs.jsonl", tmp_path / "out"
+    inputs.write_text(json.dumps({"episode_id": "tw001", "text": "The tank was hit."}) + "\n")
+    # The scripted agent asks no probe, so no decision server is needed at this address.
+    row = {"episode_id": "tw001", "run": str(RUN), "server": "http://127.0.0.1:9", "policy_checksum": RECORDED}
+    runs.write_text(json.dumps(row) + "\n")
+    base = [
+        "--mode",
+        "agent",
+        "--inputs",
+        str(inputs),
+        "--out",
+        str(out),
+        "--prompt",
+        str(EXP0 / "diagnosis_prompt.txt"),
+    ]
+    base += ["--schema", str(EXP0 / "diagnosis_schema.json"), "--agent-factory", "tests.fakes.harness:diagnosis_agent"]
+    probes = ["--runs", str(runs), "--reference-server", "http://127.0.0.1:9", "--reference-checksum", REFERENCE]
+    cli = load_script("scripts/system2/diagnose.py")
+
+    assert cli.main([*base, *probes]) == 0
+    assert cli.main([*base, *probes]) == 0
+    with pytest.raises(ContractError, match="other tools"):
+        cli.main(base)
+    with pytest.raises(ContractError, match="other tools"):
+        cli.main([*base, *probes[:-1], "c" * 64])
+    assert len(records(out)) == 1

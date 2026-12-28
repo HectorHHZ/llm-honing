@@ -214,7 +214,9 @@ class DiagnosisRecord:
     ``diagnosis`` is ``None`` when both replies were malformed, and then
     ``raw_reply`` keeps the last one. ``model`` is the chat model's settings
     with the temperature and the reply's token limit. ``probes_sha256`` is set
-    in the probe modes and ``examples_sha256`` in the few-shot modes. The
+    in the probe modes, as the probe results' checksum, and in the agent mode,
+    as that of the episode's tool settings. ``examples_sha256`` is set in the
+    few-shot modes. The
     tokens and cost add up every reply of the episode, and the cost is ``None``
     when any reply's price is unknown.
     """
@@ -245,7 +247,8 @@ class DiagnosisRecord:
             "a record's diagnosis is of its episode",
         )
         require(
-            (self.probes_sha256 is not None) == is_probe_mode(self.mode), "probes_sha256 is set in the probe modes"
+            (self.probes_sha256 is not None) == (is_probe_mode(self.mode) or self.mode == AGENT_MODE),
+            "probes_sha256 is set in the probe modes and the agent mode",
         )
         require(
             (self.examples_sha256 is not None) == is_fewshot_mode(self.mode),
@@ -621,6 +624,7 @@ class DiagnosisRun:
             max_usd=self.max_usd,
             given=lambda episode: [message.content for message in self.messages(episode)],
             diagnose=self._diagnose,
+            probes_sha256=lambda episode: _probes_sha256(self.mode, episode),
         )
         return _run(plan, episodes, out_dir)
 
@@ -696,6 +700,12 @@ class AgentDiagnosisRun:
     the status ``refused`` and no record, as a chat run is refused before its
     first call, and the session's cost stays counted.
 
+    ``tool_settings(episode)`` is what the episode's tools give the agent, as
+    JSON-native values: for a tank run, whether it has a probe tool, the
+    recording's identity and the checksums of the weights a probe can ask. A
+    record keeps its checksum as ``probes_sha256``, so a rerun refuses records
+    made with other tools, as it refuses those made from another text.
+
     The forbidden terms are searched for in what the agent is given before its
     session, the prompt, the instructions and the episode's text. What the agent
     finds during its session is the tools' to check. ``agent_settings`` is what
@@ -708,6 +718,7 @@ class AgentDiagnosisRun:
     prompt: str
     schema: AnswerSchema
     tools: Callable[[Episode, Path, Path], Sequence[str]]
+    tool_settings: Callable[[Episode], Mapping[str, object]] = lambda episode: {}
     forbidden_terms: tuple[str, ...] = ()
     max_total_tokens: int | None = None
     max_usd: float | None = None
@@ -737,6 +748,7 @@ class AgentDiagnosisRun:
             max_usd=self.max_usd,
             given=lambda episode: [self.prompt, AGENT_INSTRUCTIONS, episode.text],
             diagnose=self._diagnose,
+            probes_sha256=lambda episode: sha256(canonical(dict(self.tool_settings(episode)))),
         )
         return _run(plan, episodes, out_dir)
 
@@ -788,7 +800,9 @@ class _Plan:
     """What the run loop needs from a run: its settings, what it gives the model, and how it diagnoses one episode.
 
     ``given(episode)`` is every text the model is given for ``episode``, which
-    is searched for the forbidden terms before any call. ``diagnose(episode,
+    is searched for the forbidden terms before any call. ``probes_sha256(episode)``
+    is what a record keeps of the episode's probes, and a rerun refuses a record
+    whose value differs. ``diagnose(episode,
     spend, out_dir)`` returns the diagnosis, or ``None`` and the raw reply, and
     adds each reply's cost to ``spend`` as it arrives.
     """
@@ -804,6 +818,7 @@ class _Plan:
     max_usd: float | None
     given: Callable[[Episode], Sequence[str]]
     diagnose: Callable[[Episode, _Spend, Path], tuple[Diagnosis | None, str | None]]
+    probes_sha256: Callable[[Episode], str | None]
 
     def settings(self) -> tuple[object, ...]:
         """What a record or a summary must share with this run: mode, model, and prompt, schema and examples."""
@@ -851,7 +866,7 @@ def _run(plan: _Plan, episodes: Sequence[Episode], out_dir: Path) -> dict[str, o
                 prompt_sha256=plan.prompt_sha256,
                 schema_sha256=plan.schema_sha256,
                 input_sha256=sha256(episode.text),
-                probes_sha256=_probes_sha256(plan.mode, episode),
+                probes_sha256=plan.probes_sha256(episode),
                 examples_sha256=plan.examples_sha256,
                 input_tokens=spend.input_tokens,
                 output_tokens=spend.output_tokens,
@@ -931,8 +946,8 @@ def _load(plan: _Plan, path: Path, episodes: Mapping[str, Episode]) -> dict[str,
             f"{where} was made with another mode, model, prompt, schema or examples",
         )
         require(
-            (record.input_sha256, record.probes_sha256) == (sha256(episode.text), _probes_sha256(plan.mode, episode)),
-            f"{where} was made from another text or probe results",
+            (record.input_sha256, record.probes_sha256) == (sha256(episode.text), plan.probes_sha256(episode)),
+            f"{where} was made from another text, other probe results or other tools",
         )
         done[record.episode_id] = record
     return done

@@ -60,6 +60,7 @@ from honing.harness.diagnosis import (
     Example,
     is_fewshot_mode,
     is_probe_mode,
+    sha256,
 )
 from honing.harness.models import LiteLLMChatModel
 from honing.harness.proposers.claude_code import ClaudeCodeDiagnoser
@@ -168,12 +169,29 @@ def agent_run(
                 command += ["--reference-checksum", args.reference_checksum]
         return command
 
+    def tool_settings(episode: Episode) -> dict[str, object]:
+        """What the session's tools give the agent; a rerun refuses records made with other settings."""
+        if episode.episode_id not in runs:
+            return {"probe": False}
+        run = runs[episode.episode_id]
+        manifest = Path(run["run"]) / "manifest.json"
+        if not manifest.is_file():
+            raise ContractError(f"{run['run']} has no manifest.json to name the recording by")
+        return {
+            "probe": True,
+            # The manifest records the SHA-256 of the run's outputs, so its own checksum names the recording.
+            "recording": sha256(read_text(manifest)),
+            "policy_checksum": run["policy_checksum"],
+            "reference_checksum": args.reference_checksum,
+        }
+
     return AgentDiagnosisRun(
         agent=agent,
         agent_settings=settings,
         prompt=prompt,
         schema=schema,
         tools=tools,
+        tool_settings=tool_settings,
         forbidden_terms=terms,
         max_total_tokens=args.max_total_tokens,
         max_usd=args.max_usd,
