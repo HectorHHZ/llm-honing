@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700" viewBox="0 0 1200 700" role="img" aria-labelledby="title desc">
+  <title id="title">From a local archive to an agent's first observation</title>
+  <desc id="desc">REA and Ghidra helped explain the official ResourceExtractor. The extractor read players.xml from a local archive. The team retained the player health default of six and the XML hash. The independent simulator initializes current and maximum health, exposes the player and room to the rule agent, and applies its actions for three ticks before the next observation.</desc>
+  <style>
+    text { font-family: Arial, Helvetica, sans-serif; font-size: 21px; fill: #142834 }
+    .title { font-size: 29px; font-weight: bold }
+    .tag { font-family: Menlo, Consolas, monospace; font-weight: bold; font-size: 17px; letter-spacing: 1px }
+    .code { font-family: Menlo, Consolas, monospace; font-size: 20px }
+    .ink { fill: #854e10 }
+    .light { fill: #f5f7ee }
+    .detail { fill: #bfd3de }
+    .green { fill: #7de4be }
+    .label { font-size: 18px }
+    .link { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round }
+  </style>
+  <rect width="1200" height="700" rx="20" fill="#0b1922"/>
+  <path d="M0 20 Q0 0 20 0 H1180 Q1200 0 1200 20 V305 H0 Z" fill="#fbf2dd"/>
+  <text class="tag ink" x="38" y="48">01   LOCAL INVESTIGATION</text>
+  <text x="1160" y="48" class="ink label" text-anchor="end">Afterbirth+  /  macOS x86_64</text>
+  <g id="installation">
+    <rect x="36" y="77" width="328" height="176" rx="12" fill="#fffdf8" stroke="#ddcdab"/>
+    <text class="title" x="58" y="120">Game files</text>
+    <text x="58" y="161">Local Steam installation</text>
+    <text x="58" y="194">Resource archives and</text>
+    <text class="code ink" x="58" y="226">ResourceExtractor</text>
+  </g>
+  <g id="analysis">
+    <rect x="428" y="77" width="344" height="176" rx="12" fill="#fffdf8" stroke="#ddcdab"/>
+    <text class="title" x="450" y="120">REA + Ghidra</text>
+    <text x="450" y="161">Trace the extractor's</text>
+    <text class="code ink" x="450" y="194">Archive::open</text>
+    <text class="code ink" x="450" y="226">Archive::extract</text>
+  </g>
+  <g id="extraction">
+    <rect x="836" y="77" width="328" height="176" rx="12" fill="#fffdf8" stroke="#ddcdab"/>
+    <text class="title" x="858" y="120">Official extractor</text>
+    <text x="858" y="161">Read selected XML files</text>
+    <text class="code ink" x="858" y="194">players.xml</text>
+    <text x="858" y="226">Starting health is 6</text>
+  </g>
+  <path class="link" stroke="#905417" d="M369 165 H416 M406 156 L416 165 406 174 M777 165 H824 M814 156 L824 165 814 174"/>
+  <g id="handoff">
+    <path d="M1000 254 V282 H202 V305" class="link" stroke="#905417"/>
+    <path d="M202 306 V392 M193 382 L202 392 211 382" class="link" stroke="#7de4be"/>
+    <rect x="279" y="323" width="885" height="56" rx="9" fill="#1d3942"/>
+    <text x="301" y="358" class="code green">source_facts.json</text>
+    <text x="560" y="358" class="light">The team records</text>
+    <text x="741" y="358" class="code green">player.health = 6</text>
+    <text x="965" y="358" class="light">and the XML hash.</text>
+  </g>
+  <g id="engine">
+    <rect x="36" y="405" width="328" height="170" rx="12" fill="#152c39"/>
+    <text class="title light" x="58" y="448">Simulator</text>
+    <text class="code green" x="58" y="488">Engine.__init__</text>
+    <text class="detail" x="58" y="523">Set health and max_health</text>
+    <text class="detail" x="58" y="552">to 6 at reset.</text>
+  </g>
+  <g id="observe">
+    <rect x="428" y="405" width="344" height="170" rx="12" fill="#152c39"/>
+    <text class="title light" x="450" y="448">Public state</text>
+    <text class="code green" x="450" y="488">Engine.observe()</text>
+    <text class="detail" x="450" y="523">The agent sees the player,</text>
+    <text class="detail" x="450" y="552">room and discovered map.</text>
+  </g>
+  <g id="agent">
+    <rect x="836" y="405" width="328" height="170" rx="12" fill="#152c39"/>
+    <text class="title light" x="858" y="448">Honing rule agent</text>
+    <text class="code green" x="858" y="488">Baseline.act()</text>
+    <text class="detail" x="858" y="523">At tick 63, move up</text>
+    <text class="detail" x="858" y="552">and shoot left.</text>
+  </g>
+  <path class="link" stroke="#7de4be" d="M369 491 H416 M406 482 L416 491 406 500 M777 491 H824 M814 482 L824 491 814 500 M1002 579 V612 H201 V582 M192 592 L201 582 210 592"/>
+  <rect x="411" y="590" width="378" height="40" rx="6" fill="#0b1922"/>
+  <text class="code green" x="600" y="619" text-anchor="middle">Engine.step(action, frames=3)</text>
+  <text class="tag green" x="38" y="666">02   INDEPENDENT SIMULATION</text>
+  <text x="1160" y="666" class="detail label" text-anchor="end">REA-Issac 1.0.0  /  seed 7  /  30 ticks per second</text>
+</svg>
