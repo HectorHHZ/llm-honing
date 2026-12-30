@@ -11,7 +11,7 @@ from honing.core import DecisionQuestion, DecisionSample
 def decision_samples(
     rows: list[dict[str, Any]],
     *,
-    group: str,
+    group: str | None,
     reward: float | None = None,
     release_id: str | None = None,
     harness_id: str | None = None,

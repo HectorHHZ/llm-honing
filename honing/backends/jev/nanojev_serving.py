@@ -70,6 +70,28 @@ class NanoJevModelSource:
         return nanojev_snapshot(checkpoint)
 
 
+class TrainedNanoJevSource:
+    """Satisfies :class:`~honing.core.ModelSource`: a NanoJev checkpoint a trainer wrote, as a campaign's first model.
+
+    The checkpoint must have the ``checkpoint.json`` manifest beside it that names it, which is what the decision
+    server loads, and hold the weights that manifest names. An experiment that starts from a fine-tuned release
+    uses it in place of :class:`NanoJevModelSource`.
+    """
+
+    def __init__(self, checkpoint: Path) -> None:
+        self._checkpoint = checkpoint
+
+    def materialize(self, work_dir: Path) -> ModelSnapshot:
+        manifest = trained_manifest(self._checkpoint)
+        if manifest is None:
+            raise ContractError(f"{self._checkpoint} has no trained-nanojev checkpoint.json beside it that names it")
+        snapshot = nanojev_snapshot(self._checkpoint)
+        named = json.loads(manifest.read_text()).get("weightsSha256")
+        if snapshot.checkpoint.checksum != named:
+            raise ContractError(f"{self._checkpoint} does not hold the weights {str(named)[:12]} its manifest names")
+        return snapshot
+
+
 def trained_manifest(checkpoint: Path) -> Path | None:
     """The manifest a NanoJev trainer wrote for ``checkpoint``, if it is one of theirs."""
     manifest = checkpoint.parent / "checkpoint.json"
@@ -143,4 +165,11 @@ def nanojev_endpoints(serving: NanoJevServing) -> SGLangPolicyEndpoints:
     return SGLangPolicyEndpoints(settings, start=functools.partial(start_nanojev_server, serving))
 
 
-__all__ = ["NanoJevModelSource", "NanoJevServing", "nanojev_endpoints", "start_nanojev_server", "trained_manifest"]
+__all__ = [
+    "NanoJevModelSource",
+    "NanoJevServing",
+    "TrainedNanoJevSource",
+    "nanojev_endpoints",
+    "start_nanojev_server",
+    "trained_manifest",
+]

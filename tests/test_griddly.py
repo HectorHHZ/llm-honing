@@ -32,7 +32,8 @@ from honing.backends.griddly.harness import CONTROLLER_PATH, load_harness, parse
 from honing.backends.griddly.match import run_match
 from honing.backends.griddly.model import DecisionClient, baseline, make_request, validate_reply
 from honing.backends.griddly.replay import audit_run, verify_replay
-from honing.backends.griddly.rollouts import GriddlyRolloutProvider
+from honing.backends.griddly.rollouts import GriddlyRolloutProvider, native_return
+from honing.backends.griddly.traces import GriddlyTraceSource
 from honing.backends.jev.server import DecisionServer
 from honing.core import (
     CampaignRuleError,
@@ -40,6 +41,7 @@ from honing.core import (
     DataContract,
     EpisodeRunner,
     HarnessFile,
+    HarnessSpec,
     PolicyRef,
     TaskGrader,
     run_graded,
@@ -203,14 +205,41 @@ def test_invalid_scenarios_fail_before_native_import(config: dict[str, Any]) -> 
 
 
 @pytest.mark.unit
-def test_suite_is_committed_and_layouts_are_disjoint() -> None:
+def test_suite_is_committed_and_splits_never_share_a_seed() -> None:
     suite = load_suite(INTEGRATION / "tasks/suite.jsonl")
     assert list(suite.records) == build_suite()
     assert [len(suite.tasks(split)) for split in ("train", "val", "heldout")] == [8, 8, 4]
     records = build_suite()
     records[8]["griddly"] = records[0]["griddly"]
-    with pytest.raises(ContractError, match="share levels or seeds"):
+    with pytest.raises(ContractError, match="share seeds"):
         GriddlySuite(tuple(records))
+
+
+def _task(split: str, level: int, seed: int) -> dict[str, object]:
+    scenario = GriddlyScenario(seed=seed, level_id=level)
+    return {
+        "task_id": f"{split}-l{level}-s{seed}",
+        "split": split,
+        "prompt": "Reach the gem.",
+        "griddly": scenario.record(),
+    }
+
+
+@pytest.mark.unit
+def test_train_and_val_may_share_a_level_with_other_seeds() -> None:
+    suite = GriddlySuite((_task("train", 2, 70000), _task("val", 2, 82000), _task("heldout", 4, 94000)))
+
+    assert [task.task_id for task in suite.tasks("train")] == ["train-l2-s70000"]
+    assert suite.split_of("val-l2-s82000") == "val"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("split", ["train", "val"])
+def test_a_heldout_level_belongs_to_heldout_alone(split: str) -> None:
+    with pytest.raises(ContractError, match="level 4 is heldout"):
+        GriddlySuite((_task(split, 4, 70000), _task("heldout", 4, 94000)))
+    with pytest.raises(ContractError, match="level 2 is heldout"):
+        GriddlySuite((_task("heldout", 2, 94000), _task(split, 2, 70000)))
 
 
 @pytest.mark.unit
@@ -226,6 +255,39 @@ def test_harness_delivery_and_task_settings_are_separate(tmp_path: Path) -> None
     (tmp_path / "harness/index.json").write_text('[{"path":"../outside","kind":"instructions"}]')
     with pytest.raises(CampaignRuleError, match="leaves"):
         load_harness(tmp_path / "harness")
+
+
+def _controller(settings: dict[str, Any]) -> HarnessSpec:
+    return SEED.with_file(CONTROLLER_PATH, HarnessFile("settings", json.dumps(settings)))
+
+
+def _observation_line(request: dict[str, Any]) -> str:
+    (line,) = [line for line in request["parts"]["essential"][0].splitlines() if line.startswith("Public observation")]
+    return line
+
+
+@pytest.mark.unit
+def test_observed_objects_choose_the_objects_a_request_lists() -> None:
+    seed = make_request(public_frame(), GriddlyScenario(), parse_harness(SEED), [])
+    every = _controller({"history_steps": 3, "observed_objects": ["gem", "gnome", "spider", "wall"]})
+    no_spiders = _controller({"history_steps": 3, "observed_objects": ["gem", "gnome", "wall"]})
+
+    assert parse_harness(SEED).observed_objects is None
+    assert make_request(public_frame(), GriddlyScenario(), parse_harness(every), []) == seed
+    hidden = make_request(public_frame(), GriddlyScenario(), parse_harness(no_spiders), [])
+    assert '"spider"' in _observation_line(seed) and '"spider"' not in _observation_line(hidden)
+    assert '"gnome"' in _observation_line(hidden) and '"gem"' in _observation_line(hidden)
+    assert hidden["questions"] == seed["questions"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "observed",
+    [pytest.param(["ghost"], id="unknown"), pytest.param(["gem", "gem"], id="twice"), pytest.param("gem", id="text")],
+)
+def test_observed_objects_must_be_distinct_object_kinds_of_the_game(observed: object) -> None:
+    with pytest.raises(CampaignRuleError, match="observed_objects"):
+        parse_harness(_controller({"history_steps": 3, "observed_objects": observed}))
 
 
 @pytest.mark.unit
@@ -392,18 +454,91 @@ def test_base_import_and_help_do_not_load_native_packages() -> None:
 
 
 @pytest.mark.unit
-def test_components_fit_existing_protocols(tmp_path: Path) -> None:
+def test_components_fit_existing_protocols(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from honing.backends.griddly import e2e
     from honing.backends.jev import JevEndpoints
     from honing.e2e.components import PipelineContext, build_component
 
     context = PipelineContext(ROOT, tmp_path, components={"endpoints": JevEndpoints({})})
     assert e2e.harness_seed(context).agent == SEED.agent
+    saved = tmp_path / "saved.harness"
+    write_harness(_controller({"history_steps": 2}), saved)
+    assert e2e.harness_seed(context, str(saved)) == _controller({"history_steps": 2}) != SEED
+    monkeypatch.setenv("SAVED_HARNESS", str(saved))
+    assert e2e.harness_seed(context, "$SAVED_HARNESS") == _controller({"history_steps": 2})
+    monkeypatch.setenv("SAVED_HARNESS", "")
+    assert e2e.harness_seed(context, "$SAVED_HARNESS") == SEED
     assert len(e2e.tasks(context, limit=1)) == 1
     for name, protocol in (("episode_runner", EpisodeRunner), ("grader", TaskGrader)):
         assert isinstance(
             build_component({"factory": f"honing.backends.griddly.e2e:{name}"}, context, name, protocol), protocol
         )
+
+
+def _write_suite(path: Path) -> str:
+    records = [_task("train", 2, 70000), _task("train", 3, 73000), _task("val", 2, 82000), _task("val", 3, 83000)]
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    return str(path)
+
+
+@pytest.mark.unit
+def test_every_factory_that_reads_tasks_reads_the_suite_a_config_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from honing.backends.griddly import e2e
+    from honing.backends.jev import JevEndpoints
+    from honing.e2e.components import PipelineContext, build_component
+
+    monkeypatch.setenv("EXP1_SUITE", _write_suite(tmp_path / "exp1.jsonl"))
+    monkeypatch.setenv("EXP1_GRIDDLY_PYTHON", "/opt/griddly/bin/python")
+    suite = "$EXP1_SUITE"
+    context = PipelineContext(ROOT, tmp_path, components={"endpoints": JevEndpoints({})})
+
+    assert [task.task_id for task in e2e.tasks(context, "train", suite=suite)] == [
+        "train-l2-s70000",
+        "train-l3-s73000",
+    ]
+    runner = build_component(
+        {
+            "factory": "honing.backends.griddly.e2e:episode_runner",
+            "args": {"suite": suite, "python": "$EXP1_GRIDDLY_PYTHON"},
+        },
+        context,
+        "runner",
+        object,
+    )
+    grader = build_component(
+        {"factory": "honing.backends.griddly.e2e:grader", "args": {"suite": suite}}, context, "grader", object
+    )
+    assert runner.suite.split_of("val-l3-s83000") == "val"  # type: ignore[attr-defined]
+    assert runner._command[0] == "/opt/griddly/bin/python"  # type: ignore[attr-defined]
+    assert grader._suite.records == runner.suite.records  # type: ignore[attr-defined]
+    assert e2e.demonstrations(context, [], suite=suite).next_batch(DataContract("typed_decisions")) is None
+    assert len(e2e.tasks(context, "val")) == 8  # without one, the committed suite
+
+
+@pytest.mark.unit
+def test_gepa_validates_on_the_suite_split_the_gate_plays(tmp_path: Path) -> None:
+    pytest.importorskip("gepa")
+    from honing.backends.griddly import e2e
+    from honing.e2e.components import PipelineContext
+
+    suite = _write_suite(tmp_path / "exp1.jsonl")
+    chat = {"factory": "tests.fakes.harness:diagnosis_chat", "args": {"expect_probes": False}}
+
+    method = e2e.gepa_method(
+        PipelineContext(ROOT, tmp_path),
+        chat,
+        traces={"factory": "honing.backends.griddly.e2e:trace_source"},
+        suite=suite,
+        max_metric_calls=40,
+        minibatch_size=2,
+    )
+
+    assert method.validation_task_ids == ("val-l2-s82000", "val-l3-s83000")
+    assert isinstance(method.traces, GriddlyTraceSource)
+    assert (method.config.max_metric_calls, method.config.minibatch_size) == (40, 2)
+    assert e2e.gepa_method(PipelineContext(ROOT, tmp_path), chat, max_metric_calls=1).traces is None
 
 
 @pytest.fixture
@@ -693,6 +828,24 @@ def test_training_providers_accept_only_the_right_splits_and_run_kinds(
         d.behavior_probs is not None and d.reward in (0, 1) for d in collected.decisions
     )
     assert collected.source_releases == frozenset({"r1"}) and collected.source_harnesses == frozenset({SEED.spec_id})
+    native = GriddlyRolloutProvider(runner, grader, reward="native").collect([task], policy, SEED, "r1", 2)
+    played = [json.loads(path.read_text()) for path in (tmp_path / "rollouts").glob("*/result.json")]
+    assert {d.reward for d in native.decisions} <= {float(result["reward"]) for result in played} <= {-1.0, 0.0, 1.0}
+
+
+@pytest.mark.unit
+def test_a_rollout_reward_is_the_grade_or_the_native_return(tmp_path: Path) -> None:
+    class Runner:
+        def sampling(self) -> Runner:
+            return self
+
+    with pytest.raises(ContractError, match="grade, native"):
+        GriddlyRolloutProvider(Runner(), None, reward="steps")  # type: ignore[arg-type]
+    (tmp_path / "result.json").write_text('{"status": "lost", "reward": -1.0}')
+    assert native_return(tmp_path) == -1.0
+    (tmp_path / "result.json").write_text('{"status": "lost"}')
+    with pytest.raises(ContractError, match="no finite native reward"):
+        native_return(tmp_path)
 
 
 @native

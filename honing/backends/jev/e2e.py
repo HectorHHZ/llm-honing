@@ -28,7 +28,12 @@ from typing import Any, TypeVar
 
 from honing.backends.jev.direction_edit import DirectionEditSettings, NanoJevDirectionEditTrainer
 from honing.backends.jev.kev_trainer import KevTrainer, KevTrainerSettings
-from honing.backends.jev.nanojev_serving import NanoJevModelSource, NanoJevServing, nanojev_endpoints
+from honing.backends.jev.nanojev_serving import (
+    NanoJevModelSource,
+    NanoJevServing,
+    TrainedNanoJevSource,
+    nanojev_endpoints,
+)
 from honing.backends.jev.nanojev_trainer import NanoJevTrainer, NanoJevTrainerSettings
 from honing.backends.jev.trainer import JevTrainerSettings, LocalJevTrainer
 from honing.backends.sglang.endpoints import SGLangPolicyEndpoints
@@ -60,6 +65,15 @@ def _settings(kind: type[_Settings], slot: str, placed: dict[str, Any], tuning: 
 def model_source(context: Any, pins: str = DEFAULT_PINS, model: str = "nanojev") -> NanoJevModelSource:
     """The pinned NanoJev release as the campaign's first model."""
     return NanoJevModelSource(_pins(context, pins), model)
+
+
+def trained_model_source(context: Any, checkpoint: str) -> TrainedNanoJevSource:
+    """A checkpoint a NanoJev trainer wrote, as the campaign's first model.
+
+    ``checkpoint`` is its directory, relative to the repository root or absolute. The path is kept as given, not
+    resolved, because the manifest is looked up beside it.
+    """
+    return TrainedNanoJevSource(Path(context.root) / os.path.expandvars(checkpoint))
 
 
 def endpoints(

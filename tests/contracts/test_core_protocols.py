@@ -8,6 +8,7 @@ from typing import Protocol
 
 import pytest
 
+from honing.backends.griddly.traces import GriddlyTraceSource
 from honing.backends.tank.traces import TankTraceSource
 from honing.campaign import ScriptedScheduler
 from honing.core import (
@@ -103,6 +104,7 @@ def implementations() -> list[tuple[object, type]]:
         (FakeProposerAgent(), protocols.ProposerAgent),
         (FakeTraceSource(), protocols.TraceSource),
         (TankTraceSource(), protocols.TraceSource),
+        (GriddlyTraceSource(), protocols.TraceSource),
         (AppendInstructionMethod(), protocols.EvolveMethod),
         (WinLossSelector(), protocols.CandidateSelector),
         (NoRegressionSelector(0.1), protocols.CandidateSelector),
