@@ -1,8 +1,18 @@
 # The GPU check
 
 CI on GitHub's runners has no GPU. Every pull request also needs `check.sh` to pass on a GPU machine before
-it merges, whatever it changes: the tests marked `gpu`, and the tank direction edit
+it merges, whatever it changes, on three or four GPUs: the tests marked `gpu` then the runner checks of the
+tank and workspace runners with Qwen3-0.6B served by SGLang, beside the tank direction edit
 (`configs/e2e/tank_direction_edit.json`) on a real NanoJev, whose train move must publish.
+
+The nightly check of `main` runs with `FULL=1` and adds three steps, which take hours:
+
+1. `nanojev_strict.py` on the pinned NanoJev: every server reports the checksum it serves, a replay makes the
+   same choices and states, a second GPU answers within 0.01, the rounds re-render and replay from their raw
+   states, sft twice gives one checksum and moves toward the teacher's labels, and the fire edit raises p(fire)
+   without turning a fire into a hold.
+2. the #171 fault library, gated.
+3. the #177 and #170 checks on it (`scripts/e2e/tank_corrected.py`).
 
 ## Asking for it
 

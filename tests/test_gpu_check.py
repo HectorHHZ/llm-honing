@@ -92,8 +92,8 @@ def test_with_four_gpus_the_tests_run_beside_the_tank_step_on_the_fourth(tmp_pat
     assert (tank["HONING_NANOJEV_GPUS"], tank["HONING_NANOJEV_EDIT_GPU"]) == ("1,3", "5")
     assert tests["start"] < tank["end"] and tank["start"] < tests["end"]  # at once
     assert steps["gpu-health"]["args"][2:] == ["1", "3", "5", "7"]
-    rows = [line.split(" | ")[0] for line in (tmp_path / "out" / "summary.md").read_text().splitlines()[2:5]]
-    assert rows == ["| gpu-health", "| gpu-tests", "| tank-direction-edit"]
+    rows = [line.split(" | ")[0] for line in (tmp_path / "out" / "summary.md").read_text().splitlines()[2:6]]
+    assert rows == ["| gpu-health", "| gpu-tests", "| sglang-runners", "| tank-direction-edit"]
     assert "train: published" in (tmp_path / "out" / "summary.md").read_text()
 
 

@@ -612,6 +612,7 @@ __all__ = [
     "ProbeResult",
     "ProbeRow",
     "SettingsVariant",
+    "Target",
     "TextEdit",
     "TextVariant",
     "WeightsVariant",
