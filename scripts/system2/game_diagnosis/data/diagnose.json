@@ -1,0 +1,57 @@
+{
+  "type": "object",
+  "properties": {
+    "flag": {
+      "type": "string",
+      "enum": [
+        "yes",
+        "no"
+      ]
+    },
+    "part": {
+      "type": "string",
+      "enum": [
+        "harness",
+        "weights"
+      ]
+    },
+    "first": {
+      "type": "string",
+      "enum": [
+        "path",
+        "aim",
+        "danger",
+        "risk_first",
+        "safety"
+      ]
+    },
+    "second": {
+      "type": "string",
+      "enum": [
+        "path",
+        "aim",
+        "danger",
+        "risk_first",
+        "safety"
+      ]
+    },
+    "third": {
+      "type": "string",
+      "enum": [
+        "path",
+        "aim",
+        "danger",
+        "risk_first",
+        "safety"
+      ]
+    }
+  },
+  "required": [
+    "flag",
+    "part",
+    "first",
+    "second",
+    "third"
+  ],
+  "additionalProperties": false
+}
