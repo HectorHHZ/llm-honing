@@ -58,6 +58,9 @@
             "context": "test-sandbox"
           },
           {
+            "context": "test-landlock"
+          },
+          {
             "context": "test-agent-worker"
           },
           {

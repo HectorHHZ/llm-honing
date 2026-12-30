@@ -275,6 +275,7 @@ SHARED = {
     "djev",
     "docker",
     "jev",
+    "landlock",
     "llm_gateway",
     "openhands",
     "pi",
