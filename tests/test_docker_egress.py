@@ -140,7 +140,7 @@ def test_stale_networks_are_pruned_by_label_and_age() -> None:
 
 @pytest.mark.unit
 def test_the_agents_sandbox_has_a_read_only_root_capped_mounts_and_gits_config_on_one() -> None:
-    sandbox = worker._sandbox(episode())
+    sandbox = worker._sandbox(episode(), 9000)
     argv = sandbox.create_argv()
     assert "--read-only" in argv
     assert _values(argv, "--tmpfs") == [
@@ -159,7 +159,7 @@ def test_on_a_route_the_alias_names_the_proxy_and_not_the_host() -> None:
     route = worker._route(ep, 9000)
     assert route is not None
     route.address = "172.30.0.2"
-    sandbox = worker._sandbox(ep)
+    sandbox = worker._sandbox(ep, 9000)
     worker._join(sandbox, route)
     argv = sandbox.create_argv()
     assert _values(argv, "--network") == [route.network]
@@ -172,7 +172,7 @@ def test_an_open_network_has_no_route_and_the_alias_is_the_host(caplog: pytest.L
     ep = episode(network=files.NETWORK_OPEN)
     assert worker._route(ep, 9000) is None
     assert "open bridge network" in caplog.text
-    argv = worker._sandbox(ep).create_argv()
+    argv = worker._sandbox(ep, 9000).create_argv()
     assert _values(argv, "--network") == ["bridge"]
     assert _values(argv, "--add-host") == ["honing-adapter:host-gateway"]
     # The disk caps hold on an open network too.
@@ -337,7 +337,7 @@ def run_restricted(images: dict[str, str], adapter_port: int, body: object, **ov
     async def scenario() -> object:
         route = worker._route(ep, adapter_port)
         assert route is not None
-        sandbox = worker._sandbox(ep)
+        sandbox = worker._sandbox(ep, adapter_port)
         async with route:
             worker._join(sandbox, route)
             async with sandbox:

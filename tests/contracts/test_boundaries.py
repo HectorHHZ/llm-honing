@@ -274,6 +274,7 @@ SHARED = {
     "claude-code",
     "djev",
     "docker",
+    "enroot",
     "jev",
     "llm_gateway",
     "openhands",

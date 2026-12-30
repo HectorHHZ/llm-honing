@@ -41,6 +41,17 @@ NETWORK_RESTRICTED = "restricted"
 NETWORK_OPEN = "open"
 NETWORKS = (NETWORK_RESTRICTED, NETWORK_OPEN)
 
+# What runs the sandbox: a Docker container (honing.backends.docker.sandbox), or an unprivileged
+# enroot container where no Docker daemon runs (honing.backends.enroot.sandbox). Under enroot,
+# ``image`` is a squashfs file, the network is always restricted (UnixEgress to the adapter), and
+# the cpus, memory and pids limits are not enforced: enroot delegates no cgroup.
+RUNTIME_DOCKER = "docker"
+RUNTIME_ENROOT = "enroot"
+RUNTIMES = (RUNTIME_DOCKER, RUNTIME_ENROOT)
+# Where enroot sandboxes keep their runtime files, on node-local disk. A unix socket's path under
+# it must stay below about 100 bytes, so keep it short.
+ENROOT_RUNTIME_DIR = "/tmp/honing-enroot"
+
 # The sandbox's root filesystem is read-only, so these size-capped tmpfs mounts are everything
 # that can be written: the working directory, /tmp (slime's launchers and done markers), the
 # agent's home (the CLI's config and caches), and a root-owned directory for git's system
@@ -194,6 +205,8 @@ class Episode:
     fork_threshold_tokens: int | None = None
     max_new_tokens: int | None = None
     sampling_defaults: Mapping[str, object] = field(default_factory=dict)
+    runtime: str = RUNTIME_DOCKER
+    enroot_runtime_dir: str = ENROOT_RUNTIME_DIR
 
 
 def _field(record: Mapping[str, Any], key: str, kind: type | tuple[type, ...], *, optional: bool = False) -> Any:
@@ -283,6 +296,8 @@ def read_episode(path: Path) -> Episode:
         fork_threshold_tokens=_field(adapter, "fork_threshold_tokens", int, optional=True),
         max_new_tokens=_field(adapter, "max_new_tokens", int, optional=True),
         sampling_defaults=dict(sampling),
+        runtime=_field(sandbox, "runtime", str, optional=True) or RUNTIME_DOCKER,
+        enroot_runtime_dir=_field(sandbox, "enroot_runtime_dir", str, optional=True) or ENROOT_RUNTIME_DIR,
     )
     for name in ("time_budget_seconds", "setup_timeout_seconds", "copy_out_max_bytes", "lifetime_seconds"):
         if getattr(episode, name) <= 0:
@@ -296,6 +311,10 @@ def read_episode(path: Path) -> Episode:
 def _check_sandbox(episode: Episode) -> None:
     if episode.network not in NETWORKS:
         raise EpisodeFileError(f"episode.json network must be one of {NETWORKS}, not {episode.network!r}")
+    if episode.runtime not in RUNTIMES:
+        raise EpisodeFileError(f"episode.json runtime must be one of {RUNTIMES}, not {episode.runtime!r}")
+    if episode.runtime == RUNTIME_ENROOT and episode.network != NETWORK_RESTRICTED:
+        raise EpisodeFileError("an enroot sandbox has only the restricted network")
     sizes = (episode.workspace_bytes, episode.tmp_bytes, episode.home_bytes, episode.process_headroom_bytes)
     problem = disk_problem(*sizes, episode.limits.memory_bytes) or inodes_problem(*episode_inodes(episode))
     if problem is not None:
