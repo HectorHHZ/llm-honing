@@ -339,7 +339,9 @@ export async function decide(
     const request = (state, questions, suffix) =>
         decisionRequest(body, state, questions, suffix, notes);
     // The answers `reply` gives to `sent`, checked, and recorded as one call.
-    function accept(sent, reply) {
+    // `branch` names the branch of the request `sent` was in, as the decision
+    // server records it, or is null for a request of its own.
+    function accept(sent, reply, branch = null) {
         const state = sent.parts.essential[0],
             questions = sent.questions;
         if (
@@ -378,6 +380,7 @@ export async function decide(
         calls.push({
             ...call,
             questions,
+            branch,
         });
         return reply.answers;
     }
@@ -428,7 +431,7 @@ export async function decide(
             throw new HttpError(502, "Chosen motion is not admissible");
         const { permitted, state: weaponState } = weaponFor(motionId);
         const w = together
-            ? accept(weaponSent[motionId], weaponReplies[motionId])
+            ? accept(weaponSent[motionId], weaponReplies[motionId], motionId)
             : await predict(weaponState, weaponAsked, "weapon:" + motionId);
         const weapon = choose
             ? pick("weapon", w.weapon.probabilities, ["fire", "hold"])

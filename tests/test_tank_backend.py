@@ -204,7 +204,7 @@ def test_a_round_is_played_with_the_scenario_the_harness_and_the_policys_server(
         "decision-server": "http://strong:1",
     }
     assert "sample-seed" not in arguments
-    assert json.loads(arguments["reef-tags"]).keys() == {"episode", "task", "harness", "policy"}
+    assert json.loads(arguments["reef-tags"]).keys() == {"episode", "task", "harness", "policy", "split"}
     harness = Path(arguments["harness-dir"])
     assert json.loads((harness / "index.json").read_text()) == [
         {"path": CONTROLLER_PATH, "kind": "settings"},
@@ -604,9 +604,12 @@ def test_demonstrations_stop_when_the_fresh_seeds_run_out_and_refuse_a_seed_the_
 
 
 @pytest.mark.functional
-def test_every_attempt_tags_its_decisions_with_a_new_episode_and_its_task_harness_and_policy(tmp_path: Path) -> None:
+def test_every_attempt_tags_its_decisions_with_a_new_episode_and_its_task_harness_policy_and_split(
+    tmp_path: Path,
+) -> None:
     # The decision server records in Reef under ids derived from the episode tag (#223), so a retried task
-    # must not reuse one. The runner is given no release, so it sets no release tag.
+    # must not reuse one. The runner is given no release, so it sets no release tag. The split is the task's in
+    # the suite, so a gate's rounds are never training data (#259).
     task = load_suite(SUITE_PATH).tasks("val")[1]
     runner = _runner(tmp_path)
     tags = []
@@ -615,10 +618,20 @@ def test_every_attempt_tags_its_decisions_with_a_new_episode_and_its_task_harnes
         manifest = json.loads((Path(outcome.workspace_location) / "manifest.json").read_text())  # type: ignore[arg-type]
         tags.append(json.loads(manifest["arguments"]["reef-tags"]))
     for tag in tags:
-        assert {k: tag[k] for k in ("task", "harness", "policy")} == {
+        assert {k: tag[k] for k in ("task", "harness", "policy", "split")} == {
             "task": task.task_id,
             "harness": SEED.spec_id,
             "policy": "strong",
+            "split": "val",
         }
-        assert set(tag) == {"episode", "task", "harness", "policy"}
+        assert set(tag) == {"episode", "task", "harness", "policy", "split"}
     assert tags[0]["episode"] != tags[1]["episode"]
+
+    # A training task is tagged train, and a gate's fresh-seed task the val pool's split.
+    for other, split in (
+        (load_suite(SUITE_PATH).tasks("train")[0], "train"),
+        (pool_tasks("val", [100_001])[0], "val"),
+    ):
+        outcome = asyncio.run(runner.run(SEED, other, _policy("strong")))
+        manifest = json.loads((Path(outcome.workspace_location) / "manifest.json").read_text())  # type: ignore[arg-type]
+        assert json.loads(manifest["arguments"]["reef-tags"])["split"] == split

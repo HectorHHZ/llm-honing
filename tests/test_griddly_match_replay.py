@@ -505,6 +505,16 @@ AUDIT_FAULTS = [
         "result differs from completed trajectory",
         id="result",
     ),
+    pytest.param(
+        change_decision(1, lambda d: d["action"].update(ack={"frame_hash": "0" * 64})),
+        "recorded action at step 2 differs",
+        id="ack",
+    ),
+    pytest.param(
+        change_decision(1, lambda d: d["action"].update(eligibility="behavior", eligibility_reason=None)),
+        "recorded action at step 2 differs",
+        id="eligibility",
+    ),
 ]
 
 
@@ -660,3 +670,127 @@ def test_a_copied_run_audits_like_the_original(recorded: Callable[..., Path], tm
     shutil.copytree(run, copy)
 
     assert audit_run(copy) == audit_run(run)
+
+
+# ---------------------------------------------------------------- actions (#259)
+
+
+def reported(row: dict[str, Any]) -> Any:
+    """A row's action as Honing's report reads it, checked against the row's choice."""
+    from honing.backends.reef.records import DecisionAction
+
+    action = DecisionAction.from_json(row["action"])
+    action.check(row["chosen"], f"step {row['step']}")
+    return action
+
+
+@pytest.mark.functional
+@pytest.mark.parametrize(("sample", "drawn", "eligibility"), [(True, "model", "behavior"), (False, "greedy", "label")])
+def test_a_model_row_records_its_draw_the_applied_action_and_the_next_frame_and_a_forced_move_its_override(
+    tmp_path: Path, endpoints: StandInEndpoints, sample: bool, drawn: str, eligibility: str
+) -> None:
+    out = tmp_path / "model"
+    # On level 1 the gnome is stunned every third tick: WAIT is the only legal action.
+    run_match(
+        GriddlyScenario(seed=3, level_id=1, max_steps=12),
+        out,
+        SEED,
+        policy="model",
+        decision_server=endpoints.server.url,
+        sample=sample,
+    )
+    rows, steps = jsonl(out / "decisions.jsonl"), jsonl(out / "steps.jsonl")
+    forced = [row for row in rows if row["forced_action"]]
+    assert forced and len(forced) < len(rows)
+    for row, step in zip(rows, steps[1:], strict=True):
+        action = reported(row)
+        assert action.applied == {"options": {"action": row["applied"]}, "controls": {"action": row["applied"]}}
+        assert action.ack == {"frame_hash": step["frame"]["frame_hash"]}
+        if row["forced_action"]:
+            # No model call: one legal action replaced the policy's choice, and it never trains.
+            assert row["request"] is None and row["response"] is None
+            assert (action.override.kind, action.sampled_from, action.eligibility_reason) == ("forced", None, "forced")
+        else:
+            assert (action.override, action.sampled_from, action.eligibility) == (None, drawn, eligibility)
+            # A greedy choice trains as a label, and says why it is no behavior sample.
+            assert action.eligibility_reason == (None if sample else "greedy")
+    assert audit_run(out)[0]["sample"] is sample
+
+
+@pytest.mark.functional
+@pytest.mark.parametrize(
+    ("policy", "drawn", "eligibility", "reason"),
+    [("teacher", "greedy", "label", "teacher"), ("baseline", None, "ineligible", "scripted")],
+)
+def test_a_teacher_row_is_a_label_and_a_scripted_one_no_policy_s_draw(
+    recorded: Callable[..., Path], policy: str, drawn: str | None, eligibility: str, reason: str
+) -> None:
+    for row in jsonl(recorded(policy, level=1) / "decisions.jsonl"):
+        action = reported(row)
+        if not row["forced_action"]:
+            assert (action.sampled_from, action.eligibility, action.eligibility_reason, action.override) == (
+                drawn,
+                eligibility,
+                reason,
+                None,
+            )
+
+
+@pytest.mark.functional
+def test_a_sampled_draw_used_exactly_the_distribution_the_sample_builder_rebuilds_from_the_row(
+    tmp_path: Path, endpoints: StandInEndpoints, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from honing.backends.griddly.decisions import decision_samples
+    from honing.backends.griddly.model import validate_reply
+
+    drawn: list[dict[str, float]] = []
+
+    class Recording(match.random.Random):  # type: ignore[name-defined, misc]
+        def choices(self, population: Any, weights: Any = None, **kwargs: Any) -> Any:
+            drawn.append(dict(zip(population, weights, strict=True)))
+            return super().choices(population, weights=weights, **kwargs)
+
+    monkeypatch.setattr(match.random, "Random", Recording)
+    from tests.fakes.griddly import PublicStateModel
+
+    predict = PublicStateModel.predict
+
+    def rounded(self: PublicStateModel, parts: Any, questions: Any) -> Any:
+        # As pinned Laya answers: each option rounded to four places, so the total is off one by a little.
+        reply = predict(self, parts, questions)
+        answer = reply["answers"]["action"]  # type: ignore[index]
+        options = list(answer["probabilities"])
+        rest = round((1 - 0.5333) / (len(options) - 1), 4)
+        answer["probabilities"] = {o: 0.5333 if o == answer["choice"] else rest for o in options}
+        return reply
+
+    monkeypatch.setattr(PublicStateModel, "predict", rounded)
+    out = tmp_path / "sampled"
+    run_match(
+        GriddlyScenario(seed=3, max_steps=10),
+        out,
+        SEED,
+        policy="model",
+        decision_server=endpoints.server.url,
+        sample=True,
+        policy_seed=17,
+    )
+    rows = [row for row in jsonl(out / "decisions.jsonl") if not row["forced_action"]]
+    assert len(drawn) == len(rows) > 0
+    # The row holds the reply's rounded probabilities; renormalizing them as the sample builder does gives back the
+    # distribution of the draw, float for float, so sampled_from "model" names it.
+    totals = [sum(row["response"]["answers"]["action"]["probabilities"].values()) for row in rows]
+    assert any(total != 1.0 for total in totals)
+    assert any(d != row["response"]["answers"]["action"]["probabilities"] for d, row in zip(drawn, rows, strict=True))
+    assert [validate_reply(row["request"], row["response"]) for row in rows] == drawn
+    samples = decision_samples(rows, group="g", behavior=True)
+    assert [dict(sample.behavior_probs[0][1]) for sample in samples] == drawn  # type: ignore[index]
+    assert all(row["action"]["sampled_from"] == "model" for row in rows)
+
+
+@pytest.mark.functional
+def test_a_run_recorded_before_rows_held_an_action_still_audits(recorded: Callable[..., Path]) -> None:
+    run = recorded("teacher", level=1)
+    rows = jsonl(run / "decisions.jsonl")
+    write_jsonl(run / "decisions.jsonl", [{k: v for k, v in row.items() if k != "action"} for row in rows])
+    assert audit_run(run)[0]["kind"] == "teacher-demonstration"

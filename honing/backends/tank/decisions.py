@@ -9,8 +9,11 @@ then the weapon for that motion, and each ask is its own row.
 The policy choice is the training label: for a model's round it is what the
 policy did (drawn from its probabilities in a rollout), and for a teacher's
 round it is the teacher's answer. Safety can project a sampled motion before
-execution; the log keeps that change in ``constraints`` and ``applied``. The
-sampled choice and native behavior probabilities stay aligned.
+execution; the log keeps that change in ``constraints`` and ``applied``, and
+the row's ``action`` says how the choice was drawn, what was applied and why
+(#259, ``DecisionAction`` in honing/backends/reef/records.py). The sampled
+choice and native behavior probabilities stay aligned: an applied action is
+never paired with them.
 """
 
 from __future__ import annotations

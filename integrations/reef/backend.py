@@ -3,8 +3,11 @@
 Honing's campaign decides when to train and its gate decides what ships
 (#137, P2), so Reef must publish nothing. ``submit`` writes the job's data to
 ``<spool_dir>/<job id>.json`` durably and returns. The job runs until Honing's
-data provider draws it and writes ``<job id>.consumed``. Then ``status``
-reports it finished with no checkpoints, which Reef reads as a job that
+data provider draws it and writes ``<job id>.consumed``, or finds nothing in
+it to train on for one contract kind and writes ``<job id>.skipped-rl`` or
+``<job id>.skipped-sft``. Any of them finishes the job, so a job nothing trains
+on never holds up the next; a skipped job's data stays spooled for the other
+kind. Then ``status`` reports it finished with no checkpoints, which Reef reads as a job that
 trained nothing: it ends the job and publishes no snapshot. Reef consumed the
 data's records when it submitted the job, so they never train again, even
 after a restart.
@@ -44,6 +47,9 @@ from reef.train.deployment import InProcessTrainingDeployment
 NAME = "honing-spool"
 SPOOL_FORMAT = "honing-job-data"
 SPOOL_VERSION = 1
+#: What Honing's data provider writes next to a job it trained on, or skipped for one contract kind
+#: (ReefDataProvider, honing/backends/reef/provider.py: CONSUMED, SKIPPED_RL, SKIPPED_SFT).
+DONE_MARKERS = (".consumed", ".skipped-rl", ".skipped-sft")
 START = "honing:none"
 _NO_START = "Honing's release chain is the only one, so Reef trains from no artifact"
 
@@ -83,7 +89,7 @@ def _write_durably(path: Path, text: str) -> None:
 
 
 class SpoolComponent(TrainingComponent):
-    """Spools each job's data for Honing; a job finishes once Honing marks it consumed."""
+    """Spools each job's data for Honing; a job finishes once Honing marks it consumed or skipped."""
 
     def __init__(self, spool_dir: Path) -> None:
         self.spool_dir = spool_dir
@@ -117,6 +123,10 @@ class SpoolComponent(TrainingComponent):
     def path(self, job_id: str) -> Path:
         return self.spool_dir / f"{job_id}.json"
 
+    def done(self, job_id: str) -> bool:
+        """Whether Honing consumed the job, or skipped it for a contract kind (honing/backends/reef/provider.py)."""
+        return any(self.path(job_id).with_suffix(marker).exists() for marker in DONE_MARKERS)
+
     def submit(self, job: TrainingJob) -> None:
         self.check_job(job)
         path = self.path(job.job_id)
@@ -145,14 +155,14 @@ class SpoolComponent(TrainingComponent):
     def status(self, job_id: str) -> JobStatus:
         if self.path(job_id).with_suffix(".cancelled").exists():
             return JobStatus(job_id, "failed", error="cancelled")
-        if self.path(job_id).with_suffix(".consumed").exists():
+        if self.done(job_id):
             return JobStatus(job_id, "finished")
         if self.path(job_id).exists():
             return JobStatus(job_id, "running")
         return JobStatus(job_id, "failed", error=f"{NAME} has no job {job_id}")
 
     def cancel(self, job_id: str) -> None:
-        if self.path(job_id).exists() and not self.path(job_id).with_suffix(".consumed").exists():
+        if self.path(job_id).exists() and not self.done(job_id):
             _write_durably(self.path(job_id).with_suffix(".cancelled"), "")
 
 

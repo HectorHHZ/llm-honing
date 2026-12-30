@@ -117,8 +117,8 @@ class Reef:
         files = [json.loads(path.read_text()) for path in self.spool.glob("*.json")]
         return sorted(files, key=lambda job: job["submitted_at"])
 
-    def consume(self, job: dict[str, Any]) -> None:
-        (self.spool / f"{job['job_id']}.consumed").touch()
+    def consume(self, job: dict[str, Any], marker: str = ".consumed") -> None:
+        (self.spool / f"{job['job_id']}{marker}").touch()
 
 
 def wait(condition: Callable[[], bool], seconds: float, message: str) -> None:
@@ -140,15 +140,36 @@ def reef(tmp_path: Path) -> Iterator[Reef]:
 
 
 def tags(log: Path) -> dict[str, str]:
-    return {"episode": log.parent.name, "task": f"task-{log.parent.name}", "release": "r1", "harness": "h1"}
+    return {
+        "episode": log.parent.name,
+        "task": f"task-{log.parent.name}",
+        "release": "r1",
+        "harness": "h1",
+        "split": "train",
+    }
 
 
 def score(log: Path) -> float:
     return -1.0 if "destroyed" in log.parent.name else 1.0
 
 
-def push_episode(reef: Reef, log: Path, episode_tags: dict[str, str], report: dict[str, Any] | None = None) -> None:
-    rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+#: What a rollout's row records about its action (#259); the fixtures' rows predate actions.
+SAMPLED = {
+    "sampled_from": "model",
+    "applied": None,
+    "override": None,
+    "ack": None,
+    "eligibility": "behavior",
+    "eligibility_reason": None,
+}
+
+
+def push_episode(
+    reef: Reef, log: Path, episode_tags: dict[str, str], report: dict[str, Any] | None = None, *, version: int = 2
+) -> None:
+    """Send one fixture round's records and its report, as a rollout's. A version 1 report is one written before
+    reports held actions (#259)."""
+    rows = [{**json.loads(line), "action": SAMPLED} for line in log.read_text().splitlines() if line.strip()]
     records = [RecordedDecision.from_row(row, episode_tags).to_record() for row in rows]
     for batch in batches(records):
         reef.call("POST", "/reef/records/batch", {"records": batch})
@@ -158,6 +179,10 @@ def push_episode(reef: Reef, log: Path, episode_tags: dict[str, str], report: di
             rows, episode=episode_tags["episode"], score=score(log), task=episode_tags["task"]
         )
         report = episode.to_record()
+        if version == 1:
+            honing = report["payload"]["metadata"]["honing"]
+            del honing["actions"]
+            honing["version"] = 1
     reef.call("POST", "/reef/records/batch", {"records": [report]})
 
 
@@ -168,27 +193,30 @@ def samples_of(job: dict[str, Any]) -> list[DecisionSample]:
 
 def test_episodes_reach_the_spool_once_and_reef_publishes_nothing(reef: Reef) -> None:
     reef.call("POST", "/reef/scenarios", {"name": SCENARIO}, scenario=False)
-    for log in FIXTURES:
-        push_episode(reef, log, tags(log))
+    # The second round's report is a version 1 report: it still trains, but its decisions are not behavior samples.
+    for index, log in enumerate(FIXTURES):
+        push_episode(reef, log, tags(log), version=1 if index else 2)
 
-    # One job at a time: the second waits until Honing consumes the first.
+    # One job at a time: the second waits until Honing consumes or skips the first. A skip marker finishes the job
+    # as the consumed marker does, so a job a move finds nothing to train on blocks nothing (#259).
     wait(lambda: len(reef.spooled()) == 1, 60, "no job data was spooled")
     first = reef.spooled()[0]
-    reef.consume(first)
+    reef.consume(first, ".skipped-rl")
     wait(lambda: len(reef.spooled()) == 2, 60, "the second episode's job data was not spooled")
     wait(lambda: reef.jobs()[first["job_id"]] == "finished", 60, "a consumed job did not finish")
 
     by_episode = {job["samples"][0]["trajectory"]["extra"]["honing"]["episode"]: job for job in reef.spooled()}
     assert set(by_episode) == {log.parent.name for log in FIXTURES}
-    for log in FIXTURES:
+    for index, log in enumerate(FIXTURES):
         job = by_episode[log.parent.name]
+        assert job["samples"][0]["trajectory"]["extra"]["honing"]["version"] == (1 if index else 2)
         assert samples_of(job) == decisions_from_log(
             log.parent,
             reward=score(log),
             group=tags(log)["task"],
             release_id="r1",
             harness_id="h1",
-            behavior=True,
+            behavior=not index,
         )
         assert len(job["samples"][0]["source_agent_record_ids"]) == len(samples_of(job)) + 1  # and the report
 
@@ -201,7 +229,7 @@ def test_episodes_reach_the_spool_once_and_reef_publishes_nothing(reef: Reef) ->
     reef.start()
     second = reef.spooled()[1]
     wait(lambda: reef.jobs().get(second["job_id"]) == "running", 60, "the running job did not resume")
-    reef.consume(second)
+    reef.consume(second, ".consumed")
     wait(lambda: set(reef.jobs().values()) == {"finished"}, 60, "the resumed job did not finish")
     time.sleep(5)
     assert len(reef.spooled()) == 2
@@ -272,6 +300,7 @@ def test_runs_imported_with_reef_client_train_as_decisions_from_log(reef: Reef, 
         patch.setenv("REEF_TOKEN", TOKEN)
         url = f"http://127.0.0.1:{reef.port}"
         argv = [*map(str, runs), "--out", str(tmp_path / "records.jsonl"), "--release", "r1", "--harness", "h1"]
+        argv += ["--split", "demonstration"]
         assert import_runs([*argv, "--url", url, "--scenario", SCENARIO]) == 0
 
     provider = ReefDataProvider(reef.spool, wait_s=60, poll_s=0.5)

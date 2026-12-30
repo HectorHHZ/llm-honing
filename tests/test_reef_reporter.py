@@ -32,7 +32,7 @@ pytest.importorskip("reef_client")
 
 from reef_client import ReefClient, ReefClientError
 
-from honing.backends.reef.records import EpisodeReport, RecordedDecision, batches, decision_record_id
+from honing.backends.reef.records import DecisionAction, EpisodeReport, RecordedDecision, batches, decision_record_id
 from honing.backends.reef.reporter import ReefReporter, ReefReportingGrader, Skipped, episode_report
 from honing.core import ContractError, EpisodeOutcome, Grade, Task
 from tests.fakes.reef import FakeReef
@@ -238,7 +238,8 @@ def test_a_report_references_every_row_in_play_order_with_its_chosen_and_the_gra
         TASK.task_id,
     )
     payload = report.payload()
-    assert set(payload["metadata"]["honing"]) == {"format", "version", "episode", "chosen"}
+    assert set(payload["metadata"]["honing"]) == {"format", "version", "episode", "chosen", "actions"}
+    assert report.actions == tuple(DecisionAction.from_row(row) for row in played)
     assert EpisodeReport.from_payload(payload) == report
 
 

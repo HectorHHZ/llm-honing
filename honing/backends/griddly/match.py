@@ -30,6 +30,40 @@ def history_entry(action: str, frame: dict[str, Any]) -> dict[str, Any]:
     return {"action": action, "reward": frame["reward"], "status": frame["status"]}
 
 
+#: How each controller's choice was drawn: (sampled_from, eligibility, eligibility_reason), by (policy, sample).
+_DRAWS: dict[tuple[str, bool], tuple[str | None, str, str | None]] = {
+    ("model", True): ("model", "behavior", None),
+    ("model", False): ("greedy", "label", "greedy"),
+    ("teacher", False): ("greedy", "label", "teacher"),
+}
+
+
+def decision_action(policy: str, sample: bool, forced: bool, action: str, after: dict[str, Any]) -> dict[str, Any]:
+    """A row's action in the shape of Honing's report (``DecisionAction``, honing/backends/reef/records.py, #259).
+
+    The engine applies the selected action as it is, so applied is the
+    selected action, and the next frame's hash acknowledges it. A forced move
+    has no model call: one legal action replaces the policy's choice. A model's
+    sampled choice was drawn from the reply's probabilities renormalized by
+    ``validate_reply``, which the sample builder applies to the same reply, so
+    it is ``"model"``. A model's unsampled choice is greedy and, like a
+    teacher's, trains as a label only; a scripted controller's is no policy's
+    draw and never trains.
+    """
+    override = {"kind": "forced", "detail": "one legal action"} if forced else None
+    sampled, eligibility, reason = (
+        (None, "ineligible", "forced") if forced else _DRAWS.get((policy, sample), (None, "ineligible", "scripted"))
+    )
+    return {
+        "sampled_from": sampled,
+        "applied": {"options": {"action": action}, "controls": {"action": action}},
+        "override": override,
+        "ack": {"frame_hash": after["frame_hash"]},
+        "eligibility": eligibility,
+        "eligibility_reason": reason,
+    }
+
+
 def summary(frame: dict[str, Any], reward: float) -> dict[str, Any]:
     return {
         "status": frame["status"],
@@ -178,6 +212,7 @@ class Play:
                             "applied": action,
                             "forced_action": is_forced(before),
                             "decision_ms": latency_ms,
+                            "action": decision_action(self.policy, self.sample, is_forced(before), action, frame),
                         }
                     )
                     steps.write({"event": "step", "action": action, "frame": frame})
