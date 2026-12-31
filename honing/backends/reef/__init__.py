@@ -12,12 +12,15 @@ they are not imported here: import ``honing.backends.reef.recorder``,
 ``.reporter`` or ``.labelstore`` itself.
 """
 
+from honing.backends.reef.artifacts import check_artifacts, run_artifacts
 from honing.backends.reef.chat import ReefChatRoute, chat_model
 from honing.backends.reef.labels import Label, current, for_diagnoser, for_training, label_record_id
 from honing.backends.reef.provider import JOB_FORMAT, JOB_VERSION, ReefDataProvider, decisions_from_job
 from honing.backends.reef.records import (
+    ARTIFACT_KINDS,
     DECISION_FORMAT,
     DECISION_VERSION,
+    DECISION_VERSIONS,
     ELIGIBILITY,
     EPISODE_FORMAT,
     EPISODE_VERSION,
@@ -25,23 +28,28 @@ from honing.backends.reef.records import (
     MAX_BATCH_BYTES,
     MAX_BATCH_RECORDS,
     OVERRIDE_KINDS,
+    REPLY_KEYS,
     SPLITS,
     TAG_HEADER_PREFIX,
     TAG_NAMES,
     TRAINING_SPLITS,
+    ArtifactRef,
     DecisionAction,
     EpisodeReport,
     Override,
     RecordedDecision,
     batches,
+    decide_reply,
     decision_record_id,
     episode_report_id,
     tag_headers,
 )
 
 __all__ = [
+    "ARTIFACT_KINDS",
     "DECISION_FORMAT",
     "DECISION_VERSION",
+    "DECISION_VERSIONS",
     "ELIGIBILITY",
     "EPISODE_FORMAT",
     "EPISODE_VERSION",
@@ -51,10 +59,12 @@ __all__ = [
     "MAX_BATCH_BYTES",
     "MAX_BATCH_RECORDS",
     "OVERRIDE_KINDS",
+    "REPLY_KEYS",
     "SPLITS",
     "TAG_HEADER_PREFIX",
     "TAG_NAMES",
     "TRAINING_SPLITS",
+    "ArtifactRef",
     "DecisionAction",
     "EpisodeReport",
     "Label",
@@ -64,12 +74,15 @@ __all__ = [
     "ReefDataProvider",
     "batches",
     "chat_model",
+    "check_artifacts",
     "current",
+    "decide_reply",
     "decision_record_id",
     "decisions_from_job",
     "episode_report_id",
     "for_diagnoser",
     "for_training",
     "label_record_id",
+    "run_artifacts",
     "tag_headers",
 ]

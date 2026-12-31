@@ -32,6 +32,7 @@ pytest.importorskip("reef_client")
 
 from reef_client import ReefClient, ReefClientError
 
+from honing.backends.reef.artifacts import run_artifacts
 from honing.backends.reef.records import DecisionAction, EpisodeReport, RecordedDecision, batches, decision_record_id
 from honing.backends.reef.reporter import ReefReporter, ReefReportingGrader, Skipped, episode_report
 from honing.core import ContractError, EpisodeOutcome, Grade, Task
@@ -238,8 +239,10 @@ def test_a_report_references_every_row_in_play_order_with_its_chosen_and_the_gra
         TASK.task_id,
     )
     payload = report.payload()
-    assert set(payload["metadata"]["honing"]) == {"format", "version", "episode", "chosen", "actions"}
+    assert set(payload["metadata"]["honing"]) == {"format", "version", "episode", "chosen", "actions", "artifacts"}
     assert report.actions == tuple(DecisionAction.from_row(row) for row in played)
+    # It names the files the round left, its manifest first (#259).
+    assert report.artifacts == run_artifacts(run) and report.artifacts[0].location == "manifest.json"
     assert EpisodeReport.from_payload(payload) == report
 
 
@@ -280,8 +283,9 @@ def test_a_run_with_no_decision_rows_makes_no_report(tmp_path: Path, text: str |
         lambda run: (run / "decisions.jsonl").write_text(json.dumps({"chosen": {}}) + "\n"),
         lambda run: (run / "manifest.json").write_text("[1"),
         lambda run: (run / "decisions.jsonl").write_text((run / "decisions.jsonl").read_text() * 2),
+        lambda run: (run / "result.json").write_text(json.dumps({"outcome": {"blue": 1, "red": -1}})),
     ],
-    ids=["bad-json", "no-request-id", "bad-manifest", "repeated-request"],
+    ids=["bad-json", "no-request-id", "bad-manifest", "repeated-request", "output-changed-after-the-round"],
 )
 def test_a_run_whose_files_are_broken_is_invalid_not_reported(tmp_path: Path, break_run: Any) -> None:
     run = run_dir(tmp_path, tags())
@@ -695,7 +699,12 @@ def test_every_graded_episode_of_a_tank_round_is_one_report_referencing_its_deci
         run = Path(episode.workspace_location)  # type: ignore[arg-type]
         episode_tags = json.loads((run / "manifest.json").read_text())["reef_tags"]
         expected = EpisodeReport.from_rows(
-            rows(run), episode=episode_tags["episode"], score=grade.score, feedback=grade.feedback, task=task.task_id
+            rows(run),
+            episode=episode_tags["episode"],
+            score=grade.score,
+            feedback=grade.feedback,
+            task=task.task_id,
+            artifacts=run_artifacts(run),
         )
         report = EpisodeReport.from_payload(stored[expected.record_id])
         assert report == expected

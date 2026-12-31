@@ -50,8 +50,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import Any
 
@@ -60,11 +62,26 @@ from honing.core import ContractError, DecisionSample
 
 DECISION_FORMAT = "honing-decision"
 EPISODE_FORMAT = "honing-episode"
-#: The decision record's payload version.
-DECISION_VERSION = 1
-#: The episode report's payload version. Version 2 adds each decision's action (#259); version 1 still reads.
-EPISODE_VERSION = 2
-EPISODE_VERSIONS = (1, 2)
+#: The decision record's payload version. Version 2 adds what the server says the model was given (``reply``, #259).
+#: A record without a reply is still written as version 1, unchanged, so a run recorded before its rows kept the
+#: reply imports again as the records Reef already holds.
+DECISION_VERSION = 2
+DECISION_VERSIONS = (1, 2)
+#: The episode report's payload version. Version 2 adds each decision's action (#259), version 3 the files the
+#: episode left (``artifacts``, #259). A report without artifacts is still written as version 2; every version reads.
+EPISODE_VERSION = 3
+EPISODE_VERSIONS = (1, 2, 3)
+#: What a decision record keeps of a ``/v1/decide`` reply: the SHA-256 of the state text the model was given (the
+#: record's parts already hold the state, so a reader packs them as the server does and compares), what packing
+#: trimmed, and the per-question token audit, as the server sent them.
+REPLY_KEYS = ("stateTextSha256", "trimmed", "tokenAudit")
+#: What a file an episode left is (#259): its run's manifest (the game sources, harness files, model and controller
+#: settings it was played with), its decision rows (the controller history: each selected, applied and overridden
+#: action), its raw states (what a trace's ``state_ref`` names, #214), the game's native actions and events (forced,
+#: scripted and human ones too), and its result. A replay starts from the raw states and is checked against the
+#: events and the result (``integrations/tank-war/scripts/raw-states.mjs replay``).
+ARTIFACT_KINDS = ("manifest", "decisions", "raw_states", "events", "result")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 #: The version the record and report ids are derived under. It is not a payload version: a new payload keeps the ids
 #: of the records and reports already stored, so a resend stays a retry.
 _ID_VERSION = "1"
@@ -120,6 +137,23 @@ def tag_headers(tags: Mapping[str, str]) -> dict[str, str]:
     return {TAG_HEADER_PREFIX + name: value for name, value in _checked_tags(tags).items()}
 
 
+def decide_reply(reply: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What a decision record keeps of one ``/v1/decide`` reply (:data:`REPLY_KEYS`), or ``None`` when the reply
+    does not say what the model was given (no ``stateText``, ``trimmed`` or ``tokenAudit``).
+
+    The state text is kept as the SHA-256 of its UTF-8 bytes. Tank's match keeps the same three in each
+    ``decisions.jsonl`` row (``reply``), so a round recorded live and imported again makes the same records.
+    """
+    state, trimmed, audit = reply.get("stateText"), reply.get("trimmed"), reply.get("tokenAudit")
+    if not isinstance(state, str) or trimmed is None or audit is None:
+        return None
+    return {
+        "stateTextSha256": hashlib.sha256(state.encode("utf-8")).hexdigest(),
+        "trimmed": _plain(trimmed),
+        "tokenAudit": _plain(audit),
+    }
+
+
 @dataclass(frozen=True)
 class RecordedDecision:
     """One decision request the server answered, as its Reef record holds it.
@@ -127,7 +161,8 @@ class RecordedDecision:
     ``parts`` maps each state section to its lines, ``questions`` and
     ``answers`` are the request's and the reply's objects as sent, and
     ``branch`` names the branch the request was in, or is ``None`` for the
-    request itself.
+    request itself. ``reply`` is what the reply says the model was given
+    (:func:`decide_reply`), or ``None`` for a record that never kept it.
     """
 
     request_id: str
@@ -136,6 +171,7 @@ class RecordedDecision:
     answers: Mapping[str, Mapping[str, Any]]
     tags: Mapping[str, str]
     branch: str | None = None
+    reply: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         _require_text(self.request_id, "a decision request's id")
@@ -160,6 +196,28 @@ class RecordedDecision:
                 raise ContractError(f"decision {self.request_id}: the answer to {key} has a probability out of [0, 1]")
         if self.branch is not None:
             _require_text(self.branch, "a branch name")
+        if self.reply is not None:
+            self._check_reply(self.reply)
+
+    def _check_reply(self, reply: object) -> None:
+        where = f"decision {self.request_id}: the reply"
+        if not isinstance(reply, Mapping) or set(reply) != set(REPLY_KEYS):
+            raise ContractError(f"{where} has keys {list(REPLY_KEYS)}, got {reply!r}")
+        if not isinstance(reply["stateTextSha256"], str) or not _SHA256.fullmatch(reply["stateTextSha256"]):
+            raise ContractError(f"{where}'s stateTextSha256 is not a SHA-256 in lowercase hex")
+        trimmed = reply["trimmed"]
+        if not isinstance(trimmed, list) or not all(
+            isinstance(cut, Mapping)
+            and set(cut) == {"section", "text"}
+            and all(isinstance(value, str) for value in cut.values())
+            for cut in trimmed
+        ):
+            raise ContractError(f"{where}'s trimmed is a list of {{section, text}}")
+        audit = reply["tokenAudit"]
+        if not isinstance(audit, Mapping) or set(audit) != set(self.questions):
+            raise ContractError(f"{where}'s tokenAudit has one entry per question {sorted(self.questions)}")
+        if not all(isinstance(entry, Mapping) for entry in audit.values()):
+            raise ContractError(f"{where}'s tokenAudit entries are objects")
 
     @property
     def episode(self) -> str:
@@ -170,19 +228,19 @@ class RecordedDecision:
         return decision_record_id(self.episode, self.request_id)
 
     def payload(self) -> dict[str, Any]:
-        """The record's payload, JSON-native."""
-        return {
-            "honing": {
-                "format": DECISION_FORMAT,
-                "version": DECISION_VERSION,
-                "request_id": self.request_id,
-                "branch": self.branch,
-                "parts": [[name, list(lines)] for name, lines in self.parts.items()],
-                "questions": [[key, _ordered_question(question)] for key, question in self.questions.items()],
-                "answers": _plain(self.answers),
-            },
-            "metadata": {"tags": dict(self.tags)},
+        """The record's payload, JSON-native: version 1 without a reply, version 2 with one."""
+        body: dict[str, Any] = {
+            "format": DECISION_FORMAT,
+            "version": 1 if self.reply is None else DECISION_VERSION,
+            "request_id": self.request_id,
+            "branch": self.branch,
+            "parts": [[name, list(lines)] for name, lines in self.parts.items()],
+            "questions": [[key, _ordered_question(question)] for key, question in self.questions.items()],
+            "answers": _plain(self.answers),
         }
+        if self.reply is not None:
+            body["reply"] = _plain(self.reply)
+        return {"honing": body, "metadata": {"tags": dict(self.tags)}}
 
     def to_record(self) -> dict[str, Any]:
         """The record as one entry of ``POST /reef/records/batch``."""
@@ -191,10 +249,14 @@ class RecordedDecision:
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> RecordedDecision:
         """Read back a payload :meth:`payload` wrote, as Reef returns it. Refuses another format or version."""
-        body = _versioned(payload.get("honing"), DECISION_FORMAT, (DECISION_VERSION,))
+        body = _versioned(payload.get("honing"), DECISION_FORMAT, DECISION_VERSIONS)
         keys = {"format", "version", "request_id", "branch", "parts", "questions", "answers"}
+        if body["version"] >= 2:
+            keys.add("reply")
         if set(body) != keys:
             raise ContractError(f"a {DECISION_FORMAT} record has keys {sorted(keys)}, got {sorted(body)}")
+        if body["version"] >= 2 and body["reply"] is None:
+            raise ContractError(f"a version {body['version']} {DECISION_FORMAT} record holds a reply")
         metadata = payload.get("metadata")
         tags = metadata.get("tags") if isinstance(metadata, Mapping) else None
         if not isinstance(tags, Mapping):
@@ -215,15 +277,17 @@ class RecordedDecision:
             answers=body["answers"],
             tags=tags,
             branch=body["branch"],
+            reply=body.get("reply"),
         )
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any], tags: Mapping[str, str]) -> RecordedDecision:
         """The record of the request behind one ``decisions.jsonl`` row: what the server was asked and answered.
 
-        A row names the branch its request was in, as the server's record does, so a round recorded live and
-        imported again from its run directory makes the same records. A row written before rows named it has
-        no ``branch`` and reads as a request of its own.
+        A row names the branch its request was in and keeps what the reply said the model was given
+        (``reply``), as the server's record does, so a round recorded live and imported again from its run
+        directory makes the same records. A row written before rows named its branch reads as a request of its
+        own, and one written before rows kept the reply makes a record without one.
         """
         return cls(
             request_id=row["request_id"],
@@ -232,6 +296,7 @@ class RecordedDecision:
             answers=row["answers"],
             tags=tags,
             branch=row.get("branch"),
+            reply=row.get("reply"),
         )
 
     def sample(
@@ -420,6 +485,63 @@ class DecisionAction:
 
 
 @dataclass(frozen=True)
+class ArtifactRef:
+    """A file an episode left, as its report names it (#259).
+
+    ``kind`` is one of :data:`ARTIFACT_KINDS`, ``location`` the file's path
+    under the episode's run directory (relative, ``/``-separated, never
+    leaving it), ``format_version`` the version of the file's own format, and
+    ``sha256`` the SHA-256 of its bytes, so a reader refuses a file that
+    changed (:func:`honing.backends.reef.artifacts.check_artifacts`).
+    """
+
+    kind: str
+    location: str
+    format_version: int
+    sha256: str
+
+    def __post_init__(self) -> None:
+        if self.kind not in ARTIFACT_KINDS:
+            raise ContractError(f"artifact kind {self.kind!r} is not one of {list(ARTIFACT_KINDS)}")
+        _require_text(self.location, "an artifact's location")
+        # One spelling per file: relative, no empty, ``.`` or ``..`` segment, no backslash.
+        path = PurePosixPath(self.location)
+        if path.is_absolute() or str(path) != self.location or ".." in path.parts or "\\" in self.location:
+            raise ContractError(f"artifact location {self.location!r} is not a path under the run directory")
+        version = self.format_version
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ContractError(f"artifact {self.location}: format_version must be a positive integer")
+        if not isinstance(self.sha256, str) or not _SHA256.fullmatch(self.sha256):
+            raise ContractError(f"artifact {self.location}: sha256 is not a SHA-256 in lowercase hex")
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "location": self.location,
+            "format_version": self.format_version,
+            "sha256": self.sha256,
+        }
+
+    @classmethod
+    def from_json(cls, value: object) -> ArtifactRef:
+        keys = {"kind", "location", "format_version", "sha256"}
+        if not isinstance(value, Mapping) or set(value) != keys:
+            raise ContractError(f"an artifact ref has keys {sorted(keys)}, got {value!r}")
+        return cls(**value)
+
+
+def _artifact_refs(artifacts: Iterable[ArtifactRef], owner: str) -> tuple[ArtifactRef, ...]:
+    """``artifacts`` as a tuple, refusing anything not an :class:`ArtifactRef` and a location named twice."""
+    refs = tuple(artifacts)
+    if not all(isinstance(ref, ArtifactRef) for ref in refs):
+        raise ContractError(f"{owner}: an artifact is not an ArtifactRef")
+    locations = [ref.location for ref in refs]
+    if len(set(locations)) != len(locations):
+        raise ContractError(f"{owner}: a report names each artifact once")
+    return refs
+
+
+@dataclass(frozen=True)
 class EpisodeReport:
     """One graded episode, as its Reef report holds it.
 
@@ -427,7 +549,8 @@ class EpisodeReport:
     the record it references and the policy's choice for every question.
     ``actions`` holds each decision's action in the same order, ``None`` where
     it is unknown: a version 1 report, or a row written before rows held one.
-    Left empty, every decision's action is unknown.
+    Left empty, every decision's action is unknown. ``artifacts`` names the
+    files the episode left, each once; a report of version 1 or 2 names none.
     """
 
     episode: str
@@ -436,6 +559,7 @@ class EpisodeReport:
     task: str | None = None
     decisions: tuple[tuple[str, Mapping[str, str]], ...] = field(default_factory=tuple)
     actions: tuple[DecisionAction | None, ...] = field(default_factory=tuple)
+    artifacts: tuple[ArtifactRef, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         _require_text(self.episode, "the episode tag")
@@ -463,6 +587,7 @@ class EpisodeReport:
                 action.check(chosen, f"episode {self.episode}, record {record_id}")
         object.__setattr__(self, "decisions", decisions)
         object.__setattr__(self, "actions", actions)
+        object.__setattr__(self, "artifacts", _artifact_refs(self.artifacts, f"episode {self.episode}"))
 
     @property
     def record_id(self) -> str:
@@ -473,21 +598,21 @@ class EpisodeReport:
         return tuple(record_id for record_id, _ in self.decisions)
 
     def payload(self) -> dict[str, Any]:
-        """The report's payload, as ``POST /reef/report`` takes it."""
+        """The report's payload, as ``POST /reef/report`` takes it: version 2 without artifacts, 3 with them."""
+        body: dict[str, Any] = {
+            "format": EPISODE_FORMAT,
+            "version": EPISODE_VERSION if self.artifacts else 2,
+            "episode": self.episode,
+            "chosen": [dict(chosen) for _, chosen in self.decisions],
+            "actions": [None if action is None else action.to_json() for action in self.actions],
+        }
+        if self.artifacts:
+            body["artifacts"] = [artifact.to_json() for artifact in self.artifacts]
         return {
             "score": float(self.score),
             "feedback": self.feedback,
             "references": list(self.references),
-            "metadata": {
-                "task": self.task,
-                "honing": {
-                    "format": EPISODE_FORMAT,
-                    "version": EPISODE_VERSION,
-                    "episode": self.episode,
-                    "chosen": [dict(chosen) for _, chosen in self.decisions],
-                    "actions": [None if action is None else action.to_json() for action in self.actions],
-                },
-            },
+            "metadata": {"task": self.task, "honing": body},
         }
 
     def to_record(self) -> dict[str, Any]:
@@ -496,12 +621,15 @@ class EpisodeReport:
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> EpisodeReport:
-        """Read back a payload :meth:`payload` wrote, as Reef returns it. A version 1 report has no actions."""
+        """Read back a payload :meth:`payload` wrote, as Reef returns it. A version 1 report has no actions, and
+        a version 1 or 2 report no artifacts."""
         metadata = payload.get("metadata")
         if not isinstance(metadata, Mapping):
             raise ContractError(f"an {EPISODE_FORMAT} report needs metadata")
         body = _versioned(metadata.get("honing"), EPISODE_FORMAT, EPISODE_VERSIONS)
-        keys = {"format", "version", "episode", "chosen"} | ({"actions"} if body["version"] >= 2 else set())
+        keys = {"format", "version", "episode", "chosen"}
+        keys |= {"actions"} if body["version"] >= 2 else set()
+        keys |= {"artifacts"} if body["version"] >= 3 else set()
         if set(body) != keys:
             raise ContractError(f"an {EPISODE_FORMAT} report has keys {sorted(keys)}, got {sorted(body)}")
         references, chosen = payload.get("references"), body["chosen"]
@@ -510,6 +638,9 @@ class EpisodeReport:
         actions = body.get("actions", [None] * len(chosen))
         if not isinstance(actions, list) or len(actions) != len(chosen):
             raise ContractError(f"an {EPISODE_FORMAT} report has one action per reference")
+        artifacts = body.get("artifacts", [])
+        if body["version"] >= 3 and (not isinstance(artifacts, list) or not artifacts):
+            raise ContractError(f"a version {body['version']} {EPISODE_FORMAT} report names its artifacts")
         return cls(
             episode=body["episode"],
             score=payload.get("score"),  # type: ignore[arg-type]
@@ -517,6 +648,7 @@ class EpisodeReport:
             task=metadata.get("task"),
             decisions=tuple(zip(references, chosen, strict=True)),
             actions=tuple(None if action is None else DecisionAction.from_json(action) for action in actions),
+            artifacts=tuple(ArtifactRef.from_json(artifact) for artifact in artifacts),
         )
 
     @classmethod
@@ -528,8 +660,9 @@ class EpisodeReport:
         score: float,
         feedback: str | None = None,
         task: str | None = None,
+        artifacts: Iterable[ArtifactRef] = (),
     ) -> EpisodeReport:
-        """The report of an episode whose ``decisions.jsonl`` holds ``rows``, in order."""
+        """The report of an episode whose ``decisions.jsonl`` holds ``rows``, in order, naming ``artifacts``."""
         rows = list(rows)
         return cls(
             episode=episode,
@@ -541,6 +674,7 @@ class EpisodeReport:
                 for row in rows
             ),
             actions=tuple(DecisionAction.from_row(row) for row in rows),
+            artifacts=tuple(artifacts),
         )
 
 
@@ -619,8 +753,10 @@ def _plain(value: Any) -> Any:
 
 
 __all__ = [
+    "ARTIFACT_KINDS",
     "DECISION_FORMAT",
     "DECISION_VERSION",
+    "DECISION_VERSIONS",
     "ELIGIBILITY",
     "EPISODE_FORMAT",
     "EPISODE_VERSION",
@@ -628,15 +764,18 @@ __all__ = [
     "MAX_BATCH_BYTES",
     "MAX_BATCH_RECORDS",
     "OVERRIDE_KINDS",
+    "REPLY_KEYS",
     "SPLITS",
     "TAG_HEADER_PREFIX",
     "TAG_NAMES",
     "TRAINING_SPLITS",
+    "ArtifactRef",
     "DecisionAction",
     "EpisodeReport",
     "Override",
     "RecordedDecision",
     "batches",
+    "decide_reply",
     "decision_record_id",
     "episode_report_id",
     "tag_headers",
