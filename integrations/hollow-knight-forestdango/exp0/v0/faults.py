@@ -340,9 +340,8 @@ class ControllerFault(NoFault):
             elif self.base == "drop-jump-v1":
                 sent["press"] = [k for k in sent["press"] if k != "JUMP"]
                 sent["hold"] = [k for k in sent["hold"] if k != "JUMP"]
-            elif self.base == "extend-window-v1":
-                if sent["frames"] > 1 and self._is_last_long(window):
-                    sent["frames"] = min(120, sent["frames"] + EXTEND)
+            elif self.base == "extend-window-v1" and sent["frames"] > 1 and self._is_last_long(window):
+                sent["frames"] = min(120, sent["frames"] + EXTEND)
         self.windows.append({"asked": window, "sent": sent})
         if "NAIL" in sent["press"] and self.env is not None:
             self.last_nail_tick = self.env._tick  # the press goes out in this window's first frame

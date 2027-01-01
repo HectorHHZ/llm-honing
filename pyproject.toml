@@ -28,7 +28,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = [
-    "black==26.10.1",
+    "black==26.12.0",
     "hypothesis>=6.100",
     "isort==9.0.2",
     "mypy>=1.9",
@@ -39,7 +39,7 @@ dev = [
     "pytest-xdist>=3.5",
     # Fails a pull request whose changed Python lines are less than 80 percent covered (CONTRIBUTING.md, Tests).
     "diff-cover>=9",
-    "ruff==0.17.3",
+    "ruff==0.17.8",
 ]
 # Diagram sources under system-design/ render with matplotlib alone.
 docs = ["matplotlib>=3.8"]
